@@ -47,6 +47,13 @@ const labMetricList = document.querySelector("#labMetricList");
 const labMetricCounter = document.querySelector("#labMetricCounter");
 const toggleLabMetrics = document.querySelector("#toggleLabMetrics");
 const labChart = document.querySelector("#labChart");
+const labChartTooltip = document.querySelector("#labChartTooltip");
+const labChartControls = document.querySelector("#labChartControls");
+const labChartPosition = document.querySelector("#labChartPosition");
+const labChartsAll = document.querySelector("#labChartsAll");
+const labChartsNew = document.querySelector("#labChartsNew");
+const previousLabChart = document.querySelector("#previousLabChart");
+const nextLabChart = document.querySelector("#nextLabChart");
 const metricDescription = document.querySelector("#metricDescription");
 const labDiagnostics = document.querySelector("#labDiagnostics");
 const labDiagnosticsBody = document.querySelector("#labDiagnosticsBody");
@@ -149,6 +156,10 @@ let archivedMedicationVisibleCount = 10;
 let medicationArchiveOpen = false;
 let activeAppView = "now";
 let activeInlineSection = "";
+let labChartPoints = [];
+let activeLabChartPoint = -1;
+let labChartTouchStart = null;
+let labChartDidSwipe = false;
 
 if (window.pdfjsLib) {
   window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
@@ -226,11 +237,38 @@ document.querySelector("#clear").addEventListener("click", () => {
   renderGeneticInputState();
 });
 drugSearch.addEventListener("input", analyze);
-labMetric.addEventListener("change", () => drawLabChart(labMetric.value));
+labMetric.addEventListener("change", () => selectLabChartMetric(labMetric.value));
+labChartsAll.addEventListener("change", () => selectLabChartMetric(labMetric.value));
+labChartsNew.addEventListener("change", () => selectLabChartMetric(labMetric.value));
+previousLabChart.addEventListener("click", () => stepLabChart(-1));
+nextLabChart.addEventListener("click", () => stepLabChart(1));
+labChart.addEventListener("pointerdown", (event) => {
+  if (event.isPrimary === false) return;
+  labChartDidSwipe = false;
+  labChartTouchStart = event.pointerType === "touch" ? event : null;
+});
+labChart.addEventListener("pointercancel", () => { labChartTouchStart = null; });
+labChart.addEventListener("pointerup", finishLabChartSwipe);
+labChart.addEventListener("pointermove", (event) => {
+  if (event.pointerType === "mouse") selectLabChartPointAt(event, 18);
+});
+labChart.addEventListener("pointerleave", (event) => {
+  if (event.pointerType === "mouse") showLabChartPoint(-1);
+});
+labChart.addEventListener("click", (event) => {
+  if (!labChartDidSwipe) selectLabChartPointAt(event, 28);
+});
+labChart.addEventListener("blur", () => showLabChartPoint(-1));
+labChart.addEventListener("keydown", handleLabChartKey);
+if (typeof ResizeObserver === "function") {
+  const labChartObserver = new ResizeObserver(() => {
+    if (labChart.clientWidth) drawLabChart(labMetric.value);
+  });
+  labChartObserver.observe(labChart);
+}
 labMetricList.addEventListener("change", (event) => {
   if (!event.target.matches("[data-lab-metric]")) return;
-  labMetric.value = event.target.value;
-  drawLabChart(event.target.value);
+  selectLabChartMetric(event.target.value, { fromList: true });
 });
 [medicationStart, medicationEnd].forEach((input) => {
   input?.addEventListener("input", () => updateDateInputTone(input));
@@ -2926,6 +2964,7 @@ function renderLabHistory() {
     labSummary.className = "summary empty";
     labSummary.textContent = "Загрузите анализы, чтобы увидеть показатели и динамику.";
     labMetric.innerHTML = "";
+    labMetric.value = "";
     labMetricList.innerHTML = "";
     setLabMetricListExpanded(false);
     labMetricCounter.textContent = "0";
@@ -2933,7 +2972,7 @@ function renderLabHistory() {
     toggleLabMetrics.textContent = "Показать все параметры";
     labInsights.innerHTML = "";
     labResults.innerHTML = "";
-    drawLabChart("");
+    selectLabChartMetric("");
     renderHealthBlocks();
     return;
   }
@@ -2943,7 +2982,7 @@ function renderLabHistory() {
   labMetric.innerHTML = metricOptions
     .map((metric) => `<option value="${escapeHtml(metric.key)}">${escapeHtml(metric.label)}</option>`)
     .join("");
-  labMetric.value = metricOptions.some((metric) => metric.key === previousMetric) ? previousMetric : metricOptions[0].key;
+  selectLabChartMetric(previousMetric);
   labMetricCounter.textContent = String(metricOptions.length);
   labMetricList.innerHTML = renderLabMetricList(metricOptions, labMetric.value);
   setLabMetricListExpanded(false);
@@ -2956,7 +2995,6 @@ function renderLabHistory() {
   labInsights.innerHTML = renderLabInsights();
   labResults.innerHTML = renderLabCollectionSummary() + renderLabRecordGroups();
   bindLabHistoryActions();
-  drawLabChart(labMetric.value);
   renderHealthBlocks();
 }
 
@@ -5718,11 +5756,69 @@ function medicationInteractionSignals(medications) {
   return signals;
 }
 
+function labChartNavigationMetrics(metrics = availableLabMetrics()) {
+  const updatedKeys = lastLabUploadKeys();
+  const ordered = groupLabMetrics(metrics).flatMap((group) => group.metrics);
+  return labChartsNew.checked ? ordered.filter((metric) => updatedKeys.has(metric.key)) : ordered;
+}
+
+function selectLabChartMetric(key, { fromList = false } = {}) {
+  const metrics = availableLabMetrics();
+  const updatedKeys = lastLabUploadKeys();
+  const hasNew = metrics.some((metric) => updatedKeys.has(metric.key));
+  if (!hasNew || (fromList && !updatedKeys.has(key))) labChartsNew.checked = false;
+  labChartsAll.checked = !labChartsNew.checked;
+  labChartsNew.disabled = !hasNew;
+  const navigation = labChartNavigationMetrics(metrics);
+  const index = Math.max(0, navigation.findIndex((metric) => metric.key === key));
+  const current = navigation[index];
+  labMetric.value = current?.key || "";
+  labChartControls.hidden = metrics.length === 0;
+  labChartPosition.textContent = current ? `${index + 1} / ${navigation.length}` : "";
+  if (current) labChartPosition.setAttribute?.("aria-label", `${current.label}, ${index + 1} из ${navigation.length}`);
+  previousLabChart.hidden = nextLabChart.hidden = navigation.length < 2;
+  previousLabChart.setAttribute?.("aria-disabled", String(index === 0));
+  nextLabChart.setAttribute?.("aria-disabled", String(index >= navigation.length - 1));
+  labMetricList.querySelectorAll?.("[data-lab-metric]").forEach((input) => {
+    input.checked = input.value === labMetric.value;
+    const group = input.checked && input.closest("details");
+    if (group) group.open = true;
+  });
+  drawLabChart(labMetric.value);
+}
+
+function stepLabChart(direction) {
+  const navigation = labChartNavigationMetrics();
+  const index = navigation.findIndex((metric) => metric.key === labMetric.value);
+  const next = index >= 0 ? navigation[index + direction] : null;
+  if (next) selectLabChartMetric(next.key);
+}
+
+function finishLabChartSwipe(event) {
+  if (!labChartTouchStart || event.pointerId !== labChartTouchStart.pointerId) return;
+  const dx = event.clientX - labChartTouchStart.clientX;
+  const dy = event.clientY - labChartTouchStart.clientY;
+  labChartTouchStart = null;
+  if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.35) return;
+  labChartDidSwipe = true;
+  stepLabChart(dx < 0 ? 1 : -1);
+}
+
 function drawLabChart(metricKey) {
   renderMetricDescription(metricKey);
+  showLabChartPoint(-1);
+  labChartPoints = [];
+  labChart.tabIndex = -1;
+  labChart.setAttribute?.("aria-label", "График исторических изменений");
+  const width = labChart.clientWidth || 680;
+  const height = labChart.clientHeight || 260;
+  const scale = window.devicePixelRatio || 1;
+  const bitmapWidth = Math.round(width * scale);
+  const bitmapHeight = Math.round(height * scale);
+  if (labChart.width !== bitmapWidth) labChart.width = bitmapWidth;
+  if (labChart.height !== bitmapHeight) labChart.height = bitmapHeight;
   const context = labChart.getContext("2d");
-  const width = labChart.width;
-  const height = labChart.height;
+  context.setTransform(bitmapWidth / width, 0, 0, bitmapHeight / height, 0, 0);
   context.clearRect(0, 0, width, height);
   context.fillStyle = "#fbfcfc";
   context.fillRect(0, 0, width, height);
@@ -5745,6 +5841,7 @@ function drawLabChart(metricKey) {
   }
 
   const metric = labAnalytes.find((item) => item.key === metricKey);
+  labChart.setAttribute?.("aria-label", `График: ${metric.label}`);
   const padding = { top: 30, right: 28, bottom: 48, left: 58 };
   const values = points.map((point) => point.value);
   const referenceValues = referenceBounds(metric).filter((value) => value !== null);
@@ -5754,9 +5851,8 @@ function drawLabChart(metricKey) {
   const span = max === min ? Math.max(1, Math.abs(max) * 0.2) : max - min;
   const yMin = max === min ? min - span : min - span * 0.12;
   const yMax = max === min ? max + span : max + span * 0.12;
-  const allRecordTimes = labRecords.map((record) => new Date(`${record.date}T00:00:00`).getTime());
-  const minTime = Math.min(...allRecordTimes);
-  const maxTime = Math.max(...allRecordTimes);
+  const minTime = points[0].timestamp;
+  const maxTime = points.at(-1).timestamp;
   const timeSpan = maxTime === minTime ? 1 : maxTime - minTime;
   const plotLeft = padding.left;
   const plotRight = width - padding.right;
@@ -5784,8 +5880,10 @@ function drawLabChart(metricKey) {
     return plotLeft + ((timestamp - minTime) / timeSpan) * plotWidth;
   };
   const yFor = (value) => plotBottom - ((value - yMin) / (yMax - yMin)) * plotHeight;
+  labChartPoints = points.map((point) => ({ ...point, x: xFor(point.timestamp), y: yFor(point.value) }));
+  labChart.tabIndex = 0;
 
-  drawYearTicks(context, minTime, maxTime, xFor, plotTop, plotBottom);
+  drawYearTicks(context, minTime, maxTime, xFor, plotTop, plotBottom, width);
   drawReferenceRange(context, metric, yFor, plotLeft, plotRight);
 
   context.strokeStyle = "#0e7c7b";
@@ -5793,22 +5891,20 @@ function drawLabChart(metricKey) {
   context.setLineDash([]);
   context.beginPath();
   let connect = false;
-  for (const point of points) {
+  for (const point of labChartPoints) {
     if (point.limit) {
       connect = false;
       continue;
     }
-    const x = xFor(point.timestamp);
-    const y = yFor(point.value);
+    const { x, y } = point;
     if (connect) context.lineTo(x, y);
     else context.moveTo(x, y);
     connect = true;
   }
   context.stroke();
 
-  points.forEach((point, index) => {
-    const x = xFor(point.timestamp);
-    const y = yFor(point.value);
+  for (const point of labChartPoints) {
+    const { x, y } = point;
     context.fillStyle = "#ffffff";
     context.strokeStyle = "#096766";
     context.lineWidth = 2;
@@ -5828,9 +5924,87 @@ function drawLabChart(metricKey) {
     context.stroke();
     context.fillStyle = "#17211d";
     context.fillText(formatLabValue(point), x - 12, y + (point.limit === ">" ? 15 : -10));
-    context.fillStyle = "#63706b";
-    context.fillText(formatShortDate(point.date), x - 20, height - 18);
+  }
+
+  const dates = [...new Map(labChartPoints.map(({ date, x }) => [date, x]))];
+  context.fillStyle = "#63706b";
+  context.textAlign = "center";
+  for (const label of fitLabChartLabels(context, dates.map(([date, x]) => ({ text: formatShortDate(date), x })), width)) {
+    context.fillText(label.text, label.x, height - 12);
+  }
+  context.textAlign = "start";
+}
+
+function fitLabChartLabels(context, labels, width) {
+  if (!labels.length) return [];
+  const gap = 8;
+  const last = labels.at(-1);
+  const placed = [];
+  const bounds = ({ text, x }) => {
+    const half = (context.measureText(text)?.width ?? text.length * 7) / 2;
+    const center = Math.min(width - half - 4, Math.max(half + 4, x));
+    return { text, x: center, left: center - half, right: center + half };
+  };
+  const end = bounds(last);
+  let right = -Infinity;
+  for (const label of labels.slice(0, -1)) {
+    const candidate = bounds(label);
+    if (candidate.left < right + gap || candidate.right + gap > end.left) continue;
+    placed.push(candidate);
+    right = candidate.right;
+  }
+  return [...placed, end];
+}
+
+function selectLabChartPointAt(event, radius) {
+  const rect = labChart.getBoundingClientRect();
+  const x = event.clientX - rect.left - labChart.clientLeft;
+  const y = event.clientY - rect.top - labChart.clientTop;
+  let nearest = -1;
+  let distance = radius;
+  labChartPoints.forEach((point, index) => {
+    const next = Math.hypot(point.x - x, point.y - y);
+    if (next <= distance) {
+      nearest = index;
+      distance = next;
+    }
   });
+  showLabChartPoint(nearest);
+}
+
+function handleLabChartKey(event) {
+  if (event.key === "Escape") {
+    showLabChartPoint(-1);
+    return;
+  }
+  if (!labChartPoints.length) return;
+  const last = labChartPoints.length - 1;
+  let index;
+  switch (event.key) {
+    case "Home": index = 0; break;
+    case "End": index = last; break;
+    case "ArrowLeft": index = activeLabChartPoint < 0 ? last : Math.max(0, activeLabChartPoint - 1); break;
+    case "ArrowRight": index = Math.min(last, activeLabChartPoint + 1); break;
+    default: return;
+  }
+  event.preventDefault();
+  showLabChartPoint(index);
+}
+
+function showLabChartPoint(index) {
+  if (index === activeLabChartPoint) return;
+  activeLabChartPoint = index;
+  const point = labChartPoints[index];
+  labChartTooltip.hidden = !point;
+  if (!point) return;
+  const date = formatDateTime(new Date(point.timestamp));
+  labChartTooltip.textContent = `${date} · ${formatLabValue(point)} ${point.unit}`.trim();
+  const half = labChartTooltip.offsetWidth / 2;
+  const height = labChartTooltip.offsetHeight;
+  const center = Math.max(half + 8, Math.min(point.x, labChart.clientWidth - half - 8));
+  const y = point.y >= height + 16 ? point.y - height - 14 : point.y + 16;
+  labChartTooltip.style.left = `${center}px`;
+  labChartTooltip.style.top = `${y}px`;
 }
 
 function renderMetricDescription(metricKey) {
@@ -5885,7 +6059,7 @@ function drawReferenceRange(context, metric, yFor, plotLeft, plotRight) {
   context.restore();
 }
 
-function drawYearTicks(context, minTime, maxTime, xFor, plotTop, plotBottom) {
+function drawYearTicks(context, minTime, maxTime, xFor, plotTop, plotBottom, width) {
   const firstYear = new Date(minTime).getFullYear();
   const lastYear = new Date(maxTime).getFullYear();
 
@@ -5896,6 +6070,7 @@ function drawYearTicks(context, minTime, maxTime, xFor, plotTop, plotBottom) {
   context.lineWidth = 1;
   context.font = "12px system-ui, sans-serif";
 
+  const labels = [];
   for (let year = firstYear; year <= lastYear; year += 1) {
     const timestamp = new Date(`${year}-01-01T00:00:00`).getTime();
     if (timestamp < minTime || timestamp > maxTime) continue;
@@ -5904,7 +6079,11 @@ function drawYearTicks(context, minTime, maxTime, xFor, plotTop, plotBottom) {
     context.moveTo(x, plotTop);
     context.lineTo(x, plotBottom);
     context.stroke();
-    context.fillText(String(year), Math.min(x + 4, xFor(maxTime) - 30), plotBottom + 14);
+    labels.push({ text: String(year), x });
+  }
+  context.textAlign = "center";
+  for (const label of fitLabChartLabels(context, labels, width)) {
+    context.fillText(label.text, label.x, plotBottom + 16);
   }
 
   context.restore();

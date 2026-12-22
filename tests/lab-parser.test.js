@@ -34,7 +34,7 @@ function createHarness(options = {}) {
     };
   }
   const context2d = new Proxy(
-    {},
+    { measureText: (text) => ({ width: text.length * 7 }) },
     {
       get(target, prop) {
         if (!(prop in target)) target[prop] = () => {};
@@ -486,6 +486,99 @@ assert.match(
   const arrow = strokes.find((stroke) => stroke.width === 2 && stroke.path.length === 5);
   assert.ok(arrow && arrow.path[1][2] > arrow.path[0][2], "upper limit should have a downward arrow");
   assert.ok(labels.includes("<2"));
+
+  const canvas = el("#labChart");
+  const tooltip = el("#labChartTooltip");
+  Object.assign(canvas, {
+    clientWidth: 320, clientHeight: 220, clientLeft: 1, clientTop: 1,
+    getBoundingClientRect: () => ({ left: 20, top: 30 })
+  });
+  Object.assign(tooltip, { style: {}, offsetWidth: 180, offsetHeight: 32 });
+  context.drawLabChart("crp");
+  const point = vm.runInContext("labChartPoints[1]", context);
+  canvas.onpointermove({ pointerType: "mouse", clientX: 21 + point.x, clientY: 31 + point.y });
+  assert.strictEqual(tooltip.hidden, false);
+  assert.match(tooltip.textContent, /22 декабря 2026.*<2 мг\/л/);
+  canvas.onpointerleave({ pointerType: "mouse" });
+  assert.strictEqual(tooltip.hidden, true);
+  canvas.onclick({ clientX: 21 + point.x, clientY: 31 + point.y });
+  assert.strictEqual(tooltip.hidden, false);
+  canvas.onkeydown({ key: "ArrowRight", preventDefault() {} });
+  assert.match(tooltip.textContent, /22 января 2027.*3 мг\/л/);
+  canvas.onkeydown({ key: "Escape" });
+  assert.strictEqual(tooltip.hidden, true);
+}
+
+{
+  const { context } = createHarness();
+  const textContext = { measureText: () => ({ width: 35 }) };
+  const dates = ["01.02", "27.02", "29.03", "15.04", "22.12"];
+  const fit = (width) => context.fitLabChartLabels(textContext,
+    dates.map((text, index) => ({ text, x: 25 + index * (width - 50) / 4 })), width);
+  const desktop = fit(680);
+  const mobile = fit(210);
+  assert.strictEqual(desktop.length, dates.length);
+  assert.ok(mobile.length < desktop.length);
+  assert.strictEqual(mobile[0].text, dates[0]);
+  assert.strictEqual(mobile.at(-1).text, dates.at(-1));
+  assert.ok(mobile.every((label, index) => !index || label.left - mobile[index - 1].right >= 8));
+}
+
+{
+  const { context, el } = createHarness();
+  const canvas = el("#labChart");
+  const selected = el("#labMetric");
+  const updated = el("#labChartsNew");
+  const position = el("#labChartPosition");
+  const radioGroup = { open: false };
+  const radios = ["ldl", "alt", "ast"].map((value) => ({ value, closest: () => radioGroup }));
+  el("#labMetricList").querySelectorAll = () => radios;
+
+  context.addLabRecordsWithConflictResolution([
+    context.parseLabReport("ЛПНП 2.4 ммоль/л", "2026-10-22.pdf")
+  ]);
+  assert.strictEqual(el("#nextLabChart").hidden, true);
+  context.addLabRecordsWithConflictResolution([
+    context.parseLabReport("АЛТ 42.8 Ед/л\nАСТ 27.3 Ед/л", "2026-12-22.pdf")
+  ]);
+  assert.strictEqual(selected.value, "ldl");
+  assert.strictEqual(el("#nextLabChart").hidden, false);
+  el("#nextLabChart").onclick();
+  assert.strictEqual(selected.value, "alt");
+  assert.strictEqual(radios[1].checked, true);
+  assert.strictEqual(radioGroup.open, true);
+  el("#previousLabChart").onclick();
+  assert.strictEqual(selected.value, "ldl");
+
+  updated.checked = true;
+  updated.onchange();
+  assert.strictEqual(selected.value, "alt");
+  assert.strictEqual(position.textContent, "1 / 2");
+
+  const touch = { pointerType: "touch", pointerId: 1, clientX: 180, clientY: 100 };
+  canvas.onpointerdown(touch);
+  canvas.onpointerup({ ...touch, clientX: 165, clientY: 170 });
+  assert.strictEqual(selected.value, "alt", "vertical scroll keeps the current chart");
+  canvas.onpointerdown(touch);
+  canvas.onpointerup({ ...touch, clientX: 120 });
+  assert.strictEqual(selected.value, "ast");
+  assert.strictEqual(position.textContent, "2 / 2");
+  canvas.onclick({});
+  el("#nextLabChart").onclick();
+  assert.strictEqual(selected.value, "ast", "navigation stops at the last chart");
+  canvas.onpointerdown(touch);
+  canvas.onpointercancel();
+  canvas.onpointerup({ ...touch, clientX: 240 });
+  assert.strictEqual(selected.value, "ast", "cancelled swipe keeps the current chart");
+  canvas.onpointerdown(touch);
+  canvas.onpointerup({ ...touch, clientX: 240 });
+  assert.strictEqual(selected.value, "alt");
+
+  el("#labMetricList").onchange({ target: { value: "ldl", matches: () => true } });
+  assert.strictEqual(updated.checked, false);
+  assert.strictEqual(el("#labChartsAll").checked, true);
+  assert.strictEqual(selected.value, "ldl");
+  assert.strictEqual(position.textContent, "1 / 3");
 }
 
 const duplicateMetricHarness = createHarness();

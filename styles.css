@@ -2244,12 +2244,117 @@ input[type="file"] {
   margin: 0;
 }
 
-#labChart {
-  width: 100%;
-  min-height: 220px;
+.lab-chart-panel {
+  min-width: 0;
+}
+
+.lab-chart-controls,
+.lab-chart-navigation {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lab-chart-controls {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.lab-chart-filter {
+  display: inline-flex;
+  padding: 2px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface-soft);
+}
+
+.lab-chart-filter label {
+  position: relative;
+  margin: 0;
+}
+
+.lab-chart-filter input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.lab-chart-filter span {
+  display: grid;
+  place-items: center;
+  min-width: 58px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.lab-chart-filter input:checked + span {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.lab-chart-filter input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.lab-chart-filter input:disabled + span,
+.lab-chart-arrow[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.lab-chart-position {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lab-chart-frame {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .lab-chart-navigation .lab-chart-arrow {
+    display: none;
+  }
+}
+
+#labChart {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 680 / 260;
+  min-height: 220px;
+  touch-action: pan-y pinch-zoom;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft);
+}
+
+.lab-chart-tooltip {
+  position: absolute;
+  z-index: 1;
+  max-width: calc(100% - 16px);
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  color: #17211d;
+  box-shadow: 0 2px 6px rgba(23, 33, 29, 0.12);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
 .lab-results {
