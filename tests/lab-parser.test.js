@@ -489,6 +489,9 @@ assert.match(
 
   const canvas = el("#labChart");
   const tooltip = el("#labChartTooltip");
+  const marker = el("#labChartActivePoint");
+  marker.style = {};
+  marker.classList = { toggle: (name, value) => { marker.className = value ? name : ""; } };
   Object.assign(canvas, {
     clientWidth: 320, clientHeight: 220, clientLeft: 1, clientTop: 1,
     getBoundingClientRect: () => ({ left: 20, top: 30 })
@@ -499,12 +502,19 @@ assert.match(
   canvas.onpointermove({ pointerType: "mouse", clientX: 21 + point.x, clientY: 31 + point.y });
   assert.strictEqual(tooltip.hidden, false);
   assert.match(tooltip.textContent, /22 декабря 2026.*<2 мг\/л/);
+  assert.strictEqual(marker.hidden, false);
+  assert.strictEqual(marker.className, "is-limit");
   canvas.onpointerleave({ pointerType: "mouse" });
   assert.strictEqual(tooltip.hidden, true);
+  assert.strictEqual(marker.hidden, true);
   canvas.onclick({ clientX: 21 + point.x, clientY: 31 + point.y });
   assert.strictEqual(tooltip.hidden, false);
   canvas.onkeydown({ key: "ArrowRight", preventDefault() {} });
   assert.match(tooltip.textContent, /22 января 2027.*3 мг\/л/);
+  const exact = vm.runInContext("labChartPoints[2]", context);
+  assert.strictEqual(marker.className, "");
+  assert.strictEqual(marker.style.left, `${exact.x + 1}px`);
+  assert.strictEqual(marker.style.top, `${exact.y + 1}px`);
   canvas.onkeydown({ key: "Escape" });
   assert.strictEqual(tooltip.hidden, true);
 }

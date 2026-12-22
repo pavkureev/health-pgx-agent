@@ -48,6 +48,7 @@ const labMetricCounter = document.querySelector("#labMetricCounter");
 const toggleLabMetrics = document.querySelector("#toggleLabMetrics");
 const labChart = document.querySelector("#labChart");
 const labChartTooltip = document.querySelector("#labChartTooltip");
+const labChartActivePoint = document.querySelector("#labChartActivePoint");
 const labChartControls = document.querySelector("#labChartControls");
 const labChartPosition = document.querySelector("#labChartPosition");
 const labChartsAll = document.querySelector("#labChartsAll");
@@ -5842,7 +5843,6 @@ function drawLabChart(metricKey) {
 
   const metric = labAnalytes.find((item) => item.key === metricKey);
   labChart.setAttribute?.("aria-label", `График: ${metric.label}`);
-  const padding = { top: 30, right: 28, bottom: 48, left: 58 };
   const values = points.map((point) => point.value);
   const referenceValues = referenceBounds(metric).filter((value) => value !== null);
   const scaleValues = [...values, ...referenceValues];
@@ -5854,10 +5854,14 @@ function drawLabChart(metricKey) {
   const minTime = points[0].timestamp;
   const maxTime = points.at(-1).timestamp;
   const timeSpan = maxTime === minTime ? 1 : maxTime - minTime;
-  const plotLeft = padding.left;
-  const plotRight = width - padding.right;
-  const plotTop = padding.top;
-  const plotBottom = height - padding.bottom;
+  const yLabels = [formatNumber(yMax), formatNumber(yMin)];
+  context.font = "13px system-ui, sans-serif";
+  const axisLabelWidth = Math.max(...yLabels.map((label) => labChartTextWidth(context, label)));
+  const plotLeft = Math.ceil(axisLabelWidth) + 12;
+  const lastValueWidth = labChartTextWidth(context, formatLabValue(points.at(-1)));
+  const plotRight = width - Math.max(12, Math.ceil(lastValueWidth / 2) + 6);
+  const plotTop = 30;
+  const plotBottom = height - 48;
   const plotWidth = plotRight - plotLeft;
   const plotHeight = plotBottom - plotTop;
 
@@ -5870,10 +5874,11 @@ function drawLabChart(metricKey) {
   context.stroke();
 
   context.fillStyle = "#63706b";
-  context.font = "13px system-ui, sans-serif";
-  context.fillText(`${metric.label}${metric.unit ? `, ${metric.unit}` : ""}`, plotLeft, 18);
-  context.fillText(formatNumber(yMax), 10, plotTop + 4);
-  context.fillText(formatNumber(yMin), 10, plotBottom + 4);
+  context.fillText(`${metric.label}${metric.unit ? `, ${metric.unit}` : ""}`, 8, 18, width - 16);
+  context.textAlign = "right";
+  context.fillText(yLabels[0], plotLeft - 6, plotTop + 4);
+  context.fillText(yLabels[1], plotLeft - 6, plotBottom + 4);
+  context.textAlign = "start";
 
   const xFor = (timestamp) => {
     if (points.length === 1 || minTime === maxTime) return (plotLeft + plotRight) / 2;
@@ -5891,6 +5896,7 @@ function drawLabChart(metricKey) {
   context.setLineDash([]);
   context.beginPath();
   let connect = false;
+  context.textAlign = "center";
   for (const point of labChartPoints) {
     if (point.limit) {
       connect = false;
@@ -5923,7 +5929,10 @@ function drawLabChart(metricKey) {
     }
     context.stroke();
     context.fillStyle = "#17211d";
-    context.fillText(formatLabValue(point), x - 12, y + (point.limit === ">" ? 15 : -10));
+    const label = formatLabValue(point);
+    const half = labChartTextWidth(context, label) / 2;
+    const labelX = Math.max(half + 4, Math.min(x, width - half - 4));
+    context.fillText(label, labelX, y + (point.limit === ">" ? 15 : -10));
   }
 
   const dates = [...new Map(labChartPoints.map(({ date, x }) => [date, x]))];
@@ -5935,13 +5944,17 @@ function drawLabChart(metricKey) {
   context.textAlign = "start";
 }
 
+function labChartTextWidth(context, text) {
+  return context.measureText(text)?.width ?? text.length * 7;
+}
+
 function fitLabChartLabels(context, labels, width) {
   if (!labels.length) return [];
   const gap = 8;
   const last = labels.at(-1);
   const placed = [];
   const bounds = ({ text, x }) => {
-    const half = (context.measureText(text)?.width ?? text.length * 7) / 2;
+    const half = labChartTextWidth(context, text) / 2;
     const center = Math.min(width - half - 4, Math.max(half + 4, x));
     return { text, x: center, left: center - half, right: center + half };
   };
@@ -5996,7 +6009,12 @@ function showLabChartPoint(index) {
   activeLabChartPoint = index;
   const point = labChartPoints[index];
   labChartTooltip.hidden = !point;
+  labChartActivePoint.hidden = !point;
   if (!point) return;
+  const limitOffset = point.limit === "<" ? 5 : point.limit === ">" ? -5 : 0;
+  labChartActivePoint.classList?.toggle("is-limit", Boolean(point.limit));
+  labChartActivePoint.style.left = `${point.x + labChart.clientLeft}px`;
+  labChartActivePoint.style.top = `${point.y + limitOffset + labChart.clientTop}px`;
   const date = formatDateTime(new Date(point.timestamp));
   labChartTooltip.textContent = `${date} · ${formatLabValue(point)} ${point.unit}`.trim();
   const half = labChartTooltip.offsetWidth / 2;
