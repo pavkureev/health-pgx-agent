@@ -101,6 +101,83 @@ function parseManualLab(text) {
   };
 }
 
+const laboratoryResultTable = `
+Дата: 22.12.2026
+РЕЗУЛЬТАТЫ ЛАБОРАТОРНЫХ ИССЛЕДОВАНИЙ
+Определение аланинаминотрансферазы (АЛТ)
+Биоматериал: кровь цельная. Локус: вена.
+Тест          Результат          Норма          Отклонение          Критичность          Ед. изм.
+отклонения
+Определение          42.80          0.00-45.00          -          -          ЕД/л
+аланинаминотрансферазы (АЛТ)
+Исполнитель:
+`;
+
+{
+  const { context } = createHarness();
+  const parseTable = (text) => context.parseLabReport(text, "Результат лабораторного исследования.pdf", 0);
+  const parsed = parseTable(laboratoryResultTable);
+  assert.strictEqual(parsed.date, "2026-12-22");
+  assert.strictEqual(parsed.values.length, 1);
+  assert.strictEqual(parsed.values[0].key, "alt");
+  assert.strictEqual(parsed.values[0].value, 42.8);
+  assert.strictEqual(parsed.values[0].unit, "ЕД/л");
+
+  const multipleRows = laboratoryResultTable.replace("Исполнитель:",
+    "АСТ          19,5          0-40          -          -          ЕД/л\nИсполнитель:");
+  assert.strictEqual(JSON.stringify(parseTable(multipleRows).values.map(({ key, value }) => [key, value])),
+    JSON.stringify([["alt", 42.8], ["ast", 19.5]]));
+
+  const missingResult = laboratoryResultTable.replace("42.80", "-");
+  assert.strictEqual(parseTable(missingResult).values.length, 0, "reference range must not be used as a result");
+
+  const header = laboratoryResultTable.split("\n").find((line) => line.startsWith("Тест"));
+  const cases = [
+    [
+      "Определение тиреотропина,\nтиротропина, тиреоидного гормона          1.35          0.35-4.94          -          -          мкМЕ/мл\n(ТТГ)",
+      [["tsh", 1.35, "мкМЕ/мл"]]
+    ],
+    ["Исследование ферритина          105.00          30.00-400.00          -          -          мкг/л", [["ferritin", 105, "мкг/л"]]],
+    ["Определение белков острой фазы          <2.00          0.00-5.00          -          -          мг/л\nС-реактивный белок", [["crp", 2, "мг/л"]]],
+    ["Определение лактатдегидрогеназы          167          135-250          -          -          ЕД/л", [["ldh", 167, "ЕД/л"]]],
+    ["Определение          27.30          0.00-35.00          -          -          ЕД/л\nаспартатаминотрансферазы (АСТ)", [["ast", 27.3, "ЕД/л"]]],
+    [
+      [
+        "Определение креатинина          81.70          70.00-115.00          -          -          мкмоль/л",
+        "высокая или",
+        "оптимальная >90;",
+        "Скорость клубочковой фильтрации          99.54          29; Существенно          -          -          мл/мин/1,73 м2",
+        "сниженная 30 - 44;"
+      ].join("\n"),
+      [["creatinine", 81.7, "мкмоль/л"], ["egfr", 99.54, "мл/мин/1,73 м2"]]
+    ],
+    [
+      [
+        "Определение триглицеридов общих          0.46          0.10-2.30          -          -          мМоль/л",
+        "Определение липопротеинов          1.92          >1.00          -          -          мМоль/л",
+        "высокой плотности (ЛПВП-альфа)",
+        "Определение липопротеинов          1.10          <3.30          -          -          мМоль/л",
+        "низкой плотности (ЛПНП-бета)",
+        "Определение холестерина общего          3.23          <=5.2          -          -          мМоль/л",
+        "Липопротеины очень низкой          0.21          0.26-1.04          отклонение от          Ниже нормы          мМоль/л",
+        "плотности (ЛПОНП), пребета-ЛП          нормы          (числовой результат)"
+      ].join("\n"),
+      [["triglycerides", 0.46, "мМоль/л"], ["hdl", 1.92, "мМоль/л"], ["ldl", 1.1, "мМоль/л"],
+        ["total_cholesterol", 3.23, "мМоль/л"], ["vldl", 0.21, "мМоль/л"]]
+    ]
+  ];
+  for (const [body, expected] of cases) {
+    const record = parseTable(`${header}\nотклонения\n${body}\nИсполнитель:`);
+    assert.deepStrictEqual(Array.from(record.values, ({ key, value, unit }) => [key, value, unit]), expected);
+    if (expected[0][0] === "crp") {
+      const [restored] = context.observationsToLabRecords([{
+        analyte_key: "crp", observed_on: record.date, value: 2, unit: "мг/л", source_line: record.values[0].raw
+      }]);
+      assert.strictEqual(context.formatLabValue(restored.values[0]), "<2");
+    }
+  }
+}
+
 const medsiBiochemistry = `
 Биохимический анализ крови
 Дата: 27.07.2023
@@ -374,6 +451,42 @@ assert.match(
   /Отклонение сохраняется 2 измерения подряд/,
   "persistent abnormal LDL should mention repeated abnormal measurements"
 );
+
+{
+  const { context, el } = createHarness();
+  const table = laboratoryResultTable
+    .replaceAll("аланинаминотрансферазы (АЛТ)", "С-реактивный белок")
+    .replace("42.80", "<2.00")
+    .replace("ЕД/л", "мг/л");
+  const records = [
+    context.parseLabReport("C-реактивный белок 8 мг/л", "2026-11-22.pdf"),
+    context.parseLabReport(table, "2026-12-22.pdf"),
+    context.parseLabReport("C-реактивный белок 3 мг/л", "2027-01-22.pdf")
+  ];
+  assert.notStrictEqual(context.labValueIdentity(records[1].values[0]),
+    context.labValueIdentity({ ...records[1].values[0], raw: "" }));
+  context.addLabRecordsWithConflictResolution(records.slice(0, 2));
+  assert.doesNotMatch(el("#labInsights").innerHTML, /C-реактивный белок вернулся/);
+  context.addLabRecordsWithConflictResolution(records.slice(2));
+  assert.doesNotMatch(el("#labInsights").innerHTML, /C-реактивный белок вернулся/);
+
+  const chart = el("#labChart").getContext("2d");
+  const strokes = [];
+  const labels = [];
+  let path;
+  chart.beginPath = () => { path = []; };
+  chart.moveTo = (x, y) => path.push(["move", x, y]);
+  chart.lineTo = (x, y) => path.push(["line", x, y]);
+  chart.arc = () => path.push(["circle"]);
+  chart.stroke = () => strokes.push({ width: chart.lineWidth, path });
+  chart.fillText = (label) => labels.push(label);
+  context.drawLabChart("crp");
+  const trend = strokes.find((stroke) => stroke.width === 3);
+  assert.deepStrictEqual(trend.path.map(([command]) => command), ["move", "move"]);
+  const arrow = strokes.find((stroke) => stroke.width === 2 && stroke.path.length === 5);
+  assert.ok(arrow && arrow.path[1][2] > arrow.path[0][2], "upper limit should have a downward arrow");
+  assert.ok(labels.includes("<2"));
+}
 
 const duplicateMetricHarness = createHarness();
 duplicateMetricHarness.el("#labText").value = "Дата анализа: 01.02.2026\nЛПНП 1.5 ммоль/л";

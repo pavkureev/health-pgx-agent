@@ -1394,9 +1394,9 @@ function findLabValueConflicts(existingRecords, incomingRecords) {
 function requestLabConflictResolution(conflicts) {
   const examples = conflicts.slice(0, 5).map((conflict) => {
     const oldValues = conflict.existing
-      .map((value) => `${formatNumber(value.value)} ${value.unit || ""}`.trim())
+      .map((value) => `${formatLabValue(value)} ${value.unit || ""}`.trim())
       .join(", ");
-    const newValue = `${formatNumber(conflict.incoming.value)} ${conflict.incoming.unit || ""}`.trim();
+    const newValue = `${formatLabValue(conflict.incoming)} ${conflict.incoming.unit || ""}`.trim();
     return `${formatDate(conflict.date)} · ${conflict.label}: было ${oldValues}, новое ${newValue}`;
   }).join("\n");
   const extra = conflicts.length > 5 ? `\n...и ещё ${conflicts.length - 5}` : "";
@@ -1474,7 +1474,8 @@ function labConflictKey(date, key) {
 }
 
 function sameLabValue(left, right) {
-  return Math.abs(Number(left.value) - Number(right.value)) < 0.000001;
+  return labValueLimit(left) === labValueLimit(right)
+    && Math.abs(Number(left.value) - Number(right.value)) < 0.000001;
 }
 
 async function loadDoctorConclusionFile() {
@@ -2215,21 +2216,18 @@ function isDoctorConclusionMedication(item, doctorConclusionId = "") {
 function parseLabReport(text, sourceName, fallbackTimestamp) {
   const normalized = text.replace(/\u00a0/g, " ");
   const reportDate = findReportDate(normalized, sourceName, fallbackTimestamp);
-  const values = [];
-  const now = new Date().toISOString();
-
-  for (const analyte of labAnalytes) {
+  const values = parseLabResultTable(normalized) ?? labAnalytes.flatMap((analyte) => {
     const found = findAnalyteValue(normalized, analyte);
-    if (found) {
-      values.push({
-        key: analyte.key,
-        label: analyte.label,
-        value: found.value,
-        unit: found.unit || analyte.unit,
-        raw: found.raw
-      });
-    }
-  }
+    if (!found) return [];
+    return [{
+      key: analyte.key,
+      label: analyte.label,
+      value: found.value,
+      unit: found.unit || analyte.unit,
+      raw: found.raw
+    }];
+  });
+  const now = new Date().toISOString();
 
   return {
     id: labRecordId(reportDate, sourceName, values),
@@ -2242,8 +2240,69 @@ function parseLabReport(text, sourceName, fallbackTimestamp) {
   };
 }
 
+function parseLabResultTable(text) {
+  const rows = [];
+  let hasTable = false;
+  let inTable = false;
+  let row = null;
+
+  for (const line of text.split("\n")) {
+    const cells = line.trim().split(/[ \t]{2,}|\t/);
+    const header = normalizeText(cells.join(" "));
+    if (/^тест результат норма отклонение критичность(?: отклонения)? ед\.\s*изм\.?$/.test(header)) {
+      hasTable = true;
+      inTable = true;
+      row = null;
+      continue;
+    }
+    if (!inTable || !header) continue;
+    if (/^(исполнитель|комментарий|примечание|врач|биоматериал|дата|результаты)\s*(?::|\s|$)/.test(header)) {
+      inTable = false;
+      row = null;
+      continue;
+    }
+    if (cells.length === 6) {
+      const [name, result, , , , unit] = cells;
+      row = { name, result, unit, raw: line.trim() };
+      rows.push(row);
+    } else if (cells.length > 6) {
+      row = null;
+    } else if (row && /^[а-яa-z(]/i.test(cells[0]) && header !== "отклонения") {
+      // The test name may wrap below the baseline of the numeric cells.
+      row.name += ` ${cells[0]}`;
+      row.raw += ` / ${cells[0]}`;
+    }
+  }
+
+  if (!hasTable) return null;
+
+  const values = new Map();
+  for (const { name, result, unit, raw } of rows) {
+    if (!/^[<>]?\s*-?\d+(?:[.,]\d+)?$/.test(result)) continue;
+    const normalizedName = normalizeText(name);
+    let best = null;
+    let bestLength = 0;
+    const normalizedUnit = normalizeUnit(unit).replaceAll(",", ".").replaceAll("²", "2");
+    for (const analyte of labAnalytes) {
+      const expectedUnit = normalizeUnit(analyte.unit);
+      const unitPattern = unitPatternForAnalyte(analyte, escapeRegExp(expectedUnit));
+      if (normalizedUnit !== expectedUnit && !new RegExp(`^(?:${unitPattern})$`, "i").test(normalizedUnit)) continue;
+      for (const alias of analyte.aliases) {
+        if (alias.length > bestLength && hasAlias(normalizedName, normalizeText(alias))) {
+          best = analyte;
+          bestLength = alias.length;
+        }
+      }
+    }
+    if (best && !values.has(best.key)) {
+      values.set(best.key, { key: best.key, label: best.label, value: parseNumber(result), unit, raw });
+    }
+  }
+  return [...values.values()];
+}
+
 function labRecordId(date, sourceName, values) {
-  return `${date}-${sourceName}-${values.map((item) => `${item.key}:${item.value}`).join("|")}`;
+  return `${date}-${sourceName}-${values.map((item) => `${item.key}:${labValueLimit(item)}${item.value}`).join("|")}`;
 }
 
 async function saveCloudLabRecords(records) {
@@ -2622,7 +2681,7 @@ function extractResultValue(originalLine, afterAlias, analyte = {}) {
   };
 }
 
-function unitPatternForAnalyte(analyte = {}) {
+function unitPatternForAnalyte(analyte = {}, fallback) {
   const unit = normalizeUnit(analyte.unit || "");
   const patterns = {
     "ммоль/л": "ммоль\\/л|mmol\\/l",
@@ -2637,10 +2696,10 @@ function unitPatternForAnalyte(analyte = {}) {
     "fl": "fl|фл",
     "пг": "пг|pg",
     "мм/ч": "мм\\/ч|mm\\/h|mm\\/hr|mm\\/hour",
-    "мед/л": "мед\\/л|ме\\/л|мме\\/л|miu\\/l|uIU\\/ml|uIU\\/mL|mIU\\/l|mIU\\/L",
+    "мед/л": "мед\\/л|ме\\/л|мме\\/л|мкме\\/мл|miu\\/l|uIU\\/ml|uIU\\/mL|mIU\\/l|mIU\\/L",
     "%": "%"
   };
-  return patterns[unit] || "ммоль\\/л|mmol\\/l|мг\\/л|mg\\/l|мг\\/дл|mg\\/dl|%|ед\\/л|u\\/l|мкмоль\\/л|umol\\/l|нг\\/мл|ng\\/ml|пг\\/мл|pg\\/ml|г\\/л|g\\/l|мкг\\/л|ug\\/l|\\*?\\s*10\\^9\\/л|\\*?\\s*10\\^12\\/л|fl|фл|пг|pg|мм\\/ч|mm\\/h";
+  return patterns[unit] ?? fallback ?? "ммоль\\/л|mmol\\/l|мг\\/л|mg\\/l|мг\\/дл|mg\\/dl|%|ед\\/л|u\\/l|мкмоль\\/л|umol\\/l|нг\\/мл|ng\\/ml|пг\\/мл|pg\\/ml|г\\/л|g\\/l|мкг\\/л|ug\\/l|\\*?\\s*10\\^9\\/л|\\*?\\s*10\\^12\\/л|fl|фл|пг|pg|мм\\/ч|mm\\/h";
 }
 
 function normalizeUnit(unit) {
@@ -3150,7 +3209,8 @@ function doctorContextPlan(parsed, signals = [], confirmed = false) {
   const activeMedicationCount = activeMedications().length;
   const labCount = labRecords.length;
   const labMetricCount = Object.keys(labMetricCounts()).length;
-  const labDynamicsCount = Object.values(labMetricCounts()).filter((count) => count > 1).length;
+  const labDynamicsCount = Object.values(labMetricCounts(uniqueLabValues().filter((value) => !labValueLimit(value))))
+    .filter((count) => count > 1).length;
   const geneticCount = Object.keys(parseProfile(patientData.value || "").profile || {}).length;
   const highSignalCount = confirmed ? signals.filter((signal) => signal.severity === "high").length : 0;
   const hasConfirmedMeds = confirmed && medications.length > 0;
@@ -3475,7 +3535,7 @@ function renderLabMetricList(metrics, selectedKey) {
 
 function renderLabMetricOption(metric, selectedKey, counts, latest, updatedKeys) {
     const latestValue = latest[metric.key];
-    const valueText = latestValue ? formatNumber(latestValue.value) + " " + latestValue.unit : "Нет значения";
+    const valueText = latestValue ? formatLabValue(latestValue) + " " + latestValue.unit : "Нет значения";
     const dateText = latestValue ? formatDate(latestValue.date) : "";
     const count = counts[metric.key] || 0;
     const details = String(count) + " " + plural(count, "значение", "значения", "значений") + (dateText ? " · последнее: " + valueText + " от " + dateText : "");
@@ -3521,7 +3581,7 @@ function labMetricGroupDefinitions() {
     },
     {
       label: "Липиды",
-      keys: ["total_cholesterol", "ldl", "hdl", "triglycerides", "non_hdl", "atherogenic_index"]
+      keys: ["total_cholesterol", "ldl", "hdl", "triglycerides", "vldl", "non_hdl", "atherogenic_index"]
     },
     {
       label: "Печень",
@@ -3570,8 +3630,8 @@ function labRecordTimestamp(record = {}) {
   return Number.isNaN(time) ? 0 : time;
 }
 
-function labMetricCounts() {
-  return uniqueLabValues().reduce((acc, value) => {
+function labMetricCounts(values = uniqueLabValues()) {
+  return values.reduce((acc, value) => {
     acc[value.key] = (acc[value.key] || 0) + 1;
     return acc;
   }, {});
@@ -3701,10 +3761,21 @@ function renderLabValue(value, updatedKeys = new Set()) {
   return `
     <div class="lab-value ${updated ? "is-updated" : ""}">
       <span>${escapeHtml(value.label)}${updated ? renderLatestUploadDot() : ""}</span>
-      <strong>${escapeHtml(formatNumber(value.value))} ${escapeHtml(value.unit)}</strong>
+      <strong>${escapeHtml(formatLabValue(value))} ${escapeHtml(value.unit)}</strong>
       <small>${escapeHtml(value.raw)}</small>
     </div>
   `;
+}
+
+function formatLabValue(value) {
+  return labValueLimit(value) + formatNumber(value.value);
+}
+
+function labValueLimit(value) {
+  // The result column is retained in source_line when the record is saved.
+  const cells = String(value.raw || "").split(/[ \t]{2,}|\t/);
+  const result = cells.length === 6 ? cells[1] : "";
+  return parseNumber(result) === value.value ? result.match(/^[<>]/)?.[0] || "" : "";
 }
 
 function groupLabValues(values = []) {
@@ -3843,7 +3914,7 @@ function latestLabValues() {
 function addChronologicalLabSignal(signals, metricKey, predicate, template) {
   const history = labMetricHistory(metricKey);
   const latest = history.at(-1);
-  if (!latest) return;
+  if (!latest || labValueLimit(latest)) return;
 
   if (predicate(latest)) {
     const repeatCount = countTrailingLabMatches(history, predicate);
@@ -3859,7 +3930,7 @@ function addChronologicalLabSignal(signals, metricKey, predicate, template) {
   }
 
   const previous = history.at(-2);
-  if (!previous || !predicate(previous)) return;
+  if (!previous || labValueLimit(previous) || !predicate(previous)) return;
   signals.push({
     ...template,
     severity: "low",
@@ -3906,6 +3977,7 @@ function labValueIdentity(value = {}) {
   return [
     value.date || "",
     value.key || "",
+    labValueLimit(value),
     Number(value.value),
     normalizeText(value.unit || "")
   ].join("|");
@@ -3914,7 +3986,7 @@ function labValueIdentity(value = {}) {
 function countTrailingLabMatches(history, predicate) {
   let count = 0;
   for (let index = history.length - 1; index >= 0; index -= 1) {
-    if (!predicate(history[index])) break;
+    if (labValueLimit(history[index]) || !predicate(history[index])) break;
     count += 1;
   }
   return count;
@@ -4360,7 +4432,7 @@ function duplicateLabValues() {
   const duplicates = [];
   for (const record of labRecords) {
     for (const value of record.values) {
-      const key = [record.date, value.key, value.value, value.unit].join("|");
+      const key = labValueIdentity({ ...value, date: record.date });
       if (seen.has(key)) duplicates.push(value);
       else seen.add(key);
     }
@@ -4371,6 +4443,7 @@ function duplicateLabValues() {
 function suspiciousLabValues() {
   const suspicious = [];
   for (const item of Object.values(latestLabValues())) {
+    if (labValueLimit(item)) continue;
     const analyte = labAnalytes.find((value) => value.key === item.key);
     const reference = analyte?.reference || {};
     const high = reference.max;
@@ -4386,7 +4459,7 @@ function expandedClinicalSignals() {
   const signals = [...labClinicalSignals()];
   const latest = latestLabValues();
 
-  if (latest.ferritin && latest.crp && latest.crp.value > 5) {
+  if (latest.ferritin && latest.crp && !labValueLimit(latest.crp) && latest.crp.value > 5) {
     signals.push({
       severity: "moderate",
       title: "Ферритин интерпретировать с воспалением",
@@ -5661,9 +5734,9 @@ function drawLabChart(metricKey) {
 
   const points = labMetricHistory(metricKey)
     .map((value) => ({
-      date: value.date,
+      ...value,
       timestamp: new Date(`${value.date}T00:00:00`).getTime(),
-      value: value.value
+      limit: labValueLimit(value)
     }));
 
   if (!points.length) {
@@ -5707,7 +5780,7 @@ function drawLabChart(metricKey) {
   context.fillText(formatNumber(yMin), 10, plotBottom + 4);
 
   const xFor = (timestamp) => {
-    if (points.length === 1) return (plotLeft + plotRight) / 2;
+    if (points.length === 1 || minTime === maxTime) return (plotLeft + plotRight) / 2;
     return plotLeft + ((timestamp - minTime) / timeSpan) * plotWidth;
   };
   const yFor = (value) => plotBottom - ((value - yMin) / (yMax - yMin)) * plotHeight;
@@ -5719,12 +5792,18 @@ function drawLabChart(metricKey) {
   context.lineWidth = 3;
   context.setLineDash([]);
   context.beginPath();
-  points.forEach((point, index) => {
+  let connect = false;
+  for (const point of points) {
+    if (point.limit) {
+      connect = false;
+      continue;
+    }
     const x = xFor(point.timestamp);
     const y = yFor(point.value);
-    if (index === 0) context.moveTo(x, y);
-    else context.lineTo(x, y);
-  });
+    if (connect) context.lineTo(x, y);
+    else context.moveTo(x, y);
+    connect = true;
+  }
   context.stroke();
 
   points.forEach((point, index) => {
@@ -5734,11 +5813,21 @@ function drawLabChart(metricKey) {
     context.strokeStyle = "#096766";
     context.lineWidth = 2;
     context.beginPath();
-    context.arc(x, y, 5, 0, Math.PI * 2);
-    context.fill();
+    if (point.limit) {
+      const direction = point.limit === "<" ? 1 : -1;
+      const tip = y + direction * 11;
+      context.moveTo(x, y);
+      context.lineTo(x, tip);
+      context.moveTo(x - 4, tip - direction * 4);
+      context.lineTo(x, tip);
+      context.lineTo(x + 4, tip - direction * 4);
+    } else {
+      context.arc(x, y, 5, 0, Math.PI * 2);
+      context.fill();
+    }
     context.stroke();
     context.fillStyle = "#17211d";
-    context.fillText(formatNumber(point.value), x - 12, y - 10);
+    context.fillText(formatLabValue(point), x - 12, y + (point.limit === ">" ? 15 : -10));
     context.fillStyle = "#63706b";
     context.fillText(formatShortDate(point.date), x - 20, height - 18);
   });
@@ -5815,7 +5904,7 @@ function drawYearTicks(context, minTime, maxTime, xFor, plotTop, plotBottom) {
     context.moveTo(x, plotTop);
     context.lineTo(x, plotBottom);
     context.stroke();
-    context.fillText(String(year), x + 4, plotTop + 14);
+    context.fillText(String(year), Math.min(x + 4, xFor(maxTime) - 30), plotBottom + 14);
   }
 
   context.restore();

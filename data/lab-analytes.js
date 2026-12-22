@@ -10,7 +10,7 @@ window.PGX_LAB_ANALYTES = [
     {
       key: "creatinine",
       label: "Креатинин",
-      aliases: ["креатинин", "creatinine"],
+      aliases: ["креатинин", "креатинина", "creatinine"],
       unit: "мкмоль/л",
       reference: { min: 62, max: 106 },
       description: "Маркер функции почек и мышечного обмена; используется вместе с eGFR для оценки почечного клиренса."
@@ -46,6 +46,12 @@ window.PGX_LAB_ANALYTES = [
       unit: "Ед/л",
       reference: { min: null, max: 190 },
       description: "Фермент мышц; важен при мышечных симптомах и оценке переносимости статинов."
+    },
+    {
+      key: "ldh",
+      label: "ЛДГ",
+      aliases: ["лдг", "лактатдегидрогеназа", "лактатдегидрогеназы", "ldh"],
+      unit: "Ед/л"
     },
     {
       key: "potassium",
@@ -276,6 +282,7 @@ window.PGX_LAB_ANALYTES = [
       label: "Холестерин общий",
       aliases: [
         "холестерин общий",
+        "холестерина общего",
         "общий холестерин",
         "холестерол общий",
         "общий холестерол",
@@ -350,10 +357,16 @@ window.PGX_LAB_ANALYTES = [
     {
       key: "triglycerides",
       label: "Триглицериды",
-      aliases: ["триглицериды", "тг", "triglycerides", "tg"],
+      aliases: ["триглицериды", "триглицеридов", "тг", "triglycerides", "tg"],
       unit: "ммоль/л",
       reference: { min: null, max: 1.7 },
       description: "Жиры крови, чувствительные к питанию, алкоголю, инсулинорезистентности и ряду лекарств."
+    },
+    {
+      key: "vldl",
+      label: "ЛПОНП",
+      aliases: ["липопротеины очень низкой плотности", "лпонп", "vldl"],
+      unit: "ммоль/л"
     },
     {
       key: "non_hdl",
@@ -382,7 +395,7 @@ window.PGX_LAB_ANALYTES = [
     {
       key: "ferritin",
       label: "Ферритин",
-      aliases: ["ферритин", "ferritin"],
+      aliases: ["ферритин", "ферритина", "ferritin"],
       unit: "мкг/л",
       reference: { min: 30, max: 400 },
       description: "Запас железа в организме; может повышаться при воспалении, поэтому интерпретируется вместе с CRP и анализом крови."
