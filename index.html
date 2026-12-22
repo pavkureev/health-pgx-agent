@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Разборчиво</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20260923-1" />
-    <link rel="stylesheet" href="./styles.css?v=20261223-4" />
+    <link rel="stylesheet" href="./styles.css?v=20261223-5" />
   </head>
   <body>
     <main class="app-shell">
@@ -317,7 +317,10 @@ HLA-B*57:01 negative"></textarea>
                     <div class="lab-chart-frame">
                       <canvas id="labChart" width="680" height="260" aria-label="График исторических изменений"></canvas>
                       <span id="labChartActivePoint" class="lab-chart-active-point" aria-hidden="true" hidden></span>
-                      <div id="labChartTooltip" class="lab-chart-tooltip" role="status" hidden></div>
+                      <div id="labChartTooltip" class="lab-chart-tooltip" role="status" hidden>
+                        <time id="labChartTooltipDate"></time>
+                        <strong id="labChartTooltipValue"></strong>
+                      </div>
                     </div>
                     <button id="nextLabChart" class="lab-chart-arrow doctor-icon-button" type="button" title="Следующий график" aria-label="Следующий график" hidden>
                       <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
@@ -530,7 +533,7 @@ eGFR 82 мл/мин/1.73м2
     <script src="./data/medication-knowledge.js?v=20260923-1"></script>
     <script src="./data/evidence-flags.js?v=20260923-1"></script>
     <script src="./data.js?v=20260923-1"></script>
-    <script src="./app.js?v=20261223-4"></script>
+    <script src="./app.js?v=20261223-5"></script>
     <script src="./js/pgx-extensions.js?v=20260923-1"></script>
   </body>
 </html>

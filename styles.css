@@ -2359,6 +2359,9 @@ input[type="file"] {
 .lab-chart-tooltip {
   position: absolute;
   z-index: 1;
+  display: grid;
+  gap: 2px;
+  width: max-content;
   max-width: calc(100% - 16px);
   padding: 6px 9px;
   border: 1px solid var(--line);
@@ -2369,8 +2372,13 @@ input[type="file"] {
   font-size: 13px;
   line-height: 1.35;
   text-align: center;
+  overflow-wrap: anywhere;
   transform: translateX(-50%);
   pointer-events: none;
+}
+
+.lab-chart-tooltip time {
+  color: var(--muted);
 }
 
 .lab-results {
