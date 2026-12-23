@@ -29,7 +29,6 @@ const textModeToggle = document.querySelector("#textModeToggle");
 const drugSearch = document.querySelector("#drugSearch");
 const resultsEl = document.querySelector("#results");
 const summaryEl = document.querySelector("#summary");
-const matchCounter = document.querySelector("#matchCounter");
 const geneCounter = document.querySelector("#geneCounter");
 const vcfFile = document.querySelector("#vcfFile");
 const fileStatus = document.querySelector("#fileStatus");
@@ -38,8 +37,7 @@ const loadLabsButton = document.querySelector("#loadLabs");
 const labStatus = document.querySelector("#labStatus");
 const labText = document.querySelector("#labText");
 const parseLabTextButton = document.querySelector("#parseLabText");
-const labCounter = document.querySelector("#labCounter");
-const labSummary = document.querySelector("#labSummary");
+const labWorkspace = document.querySelector("#labWorkspace");
 const labInsights = document.querySelector("#labInsights");
 const labResults = document.querySelector("#labResults");
 const labMetric = document.querySelector("#labMetric");
@@ -403,7 +401,7 @@ async function initSupabaseAuth() {
 function renderAuthState() {
   if (!supabaseClient) {
     updateSampleButtonVisibility();
-    authTitle.textContent = "Залогиньтесь или зарегистрируйтесь, чтобы ваши данные сохранялись";
+    authTitle.textContent = "Аккаунт";
     authMode.textContent = "Локально";
     authStatus.textContent = "Supabase SDK не загружен. Данные хранятся только локально.";
     loginBox.hidden = true;
@@ -435,7 +433,7 @@ function renderAuthState() {
   updateSampleButtonVisibility();
   authEmail.disabled = false;
   authMode.textContent = "Локально";
-  authTitle.textContent = "Залогиньтесь или зарегистрируйтесь, чтобы ваши данные сохранялись";
+  authTitle.textContent = "Аккаунт";
   loginBox.hidden = Boolean(magicLinkSentEmail);
   magicLinkBox.hidden = !magicLinkSentEmail;
   anotherEmailButton.hidden = !magicLinkSentEmail;
@@ -2986,13 +2984,10 @@ async function clearLabHistory() {
 }
 
 function renderLabHistory() {
-  const totalValues = labRecords.reduce((sum, record) => sum + record.values.length, 0);
-  labCounter.textContent = `${labRecords.length} ${plural(labRecords.length, "запись", "записи", "записей")}`;
+  labWorkspace.hidden = !labRecords.length;
 
   if (!labRecords.length) {
     updateLabsSectionMeta();
-    labSummary.className = "summary empty";
-    labSummary.textContent = "Загрузите анализы, чтобы увидеть показатели и динамику.";
     labMetric.innerHTML = "";
     labMetric.value = "";
     labMetricList.innerHTML = "";
@@ -3020,8 +3015,6 @@ function renderLabHistory() {
   toggleLabMetrics.textContent = "Показать все параметры";
 
   updateLabsSectionMeta();
-  labSummary.className = "summary";
-  labSummary.textContent = `В истории ${labRecords.length} ${plural(labRecords.length, "отчет", "отчета", "отчетов")} и ${totalValues} ${plural(totalValues, "показатель", "показателя", "показателей")}. Выберите показатель, чтобы увидеть динамику.`;
   labInsights.innerHTML = renderLabInsights();
   labResults.innerHTML = renderLabCollectionSummary() + renderLabRecordGroups();
   bindLabHistoryActions();
@@ -3744,7 +3737,6 @@ function renderLabCollectionSummary() {
       <div class="section-title">
         <div>
           <h3>Коллекция анализов</h3>
-          <p>Параметры сгруппированы по годам, чтобы быстрее видеть историю.</p>
         </div>
         <span class="mini-counter">${groups.length}</span>
       </div>
@@ -4374,10 +4366,7 @@ function renderSectionDrawers() {
   const hasDoctorData = Boolean(currentDoctorConclusion().text?.trim());
   const hasMedicationData = Boolean(activeMedications().length);
 
-  if (geneticsSection) geneticsSection.open = true;
-  if (labsSection) labsSection.open = true;
   if (doctorSection) doctorSection.open = true;
-  if (medicationsSection) medicationsSection.open = true;
   if (geneticInputDrawer) geneticInputDrawer.open = !hasGeneticData || geneticInputOpen;
   if (geneticFilterPanel) geneticFilterPanel.hidden = !hasGeneticData;
   if (labInputDrawer) labInputDrawer.open = !hasLabData;
@@ -4388,34 +4377,28 @@ function renderSectionDrawers() {
 function updateGeneticsSectionMeta(matches, genes) {
   if (!geneticsSectionMeta) return;
   if (!patientData.value.trim()) {
-    geneticsSectionMeta.textContent = "Нет генетических данных · загрузка открыта ниже";
+    geneticsSectionMeta.textContent = "Нет генетических данных";
     return;
   }
 
-  const highCount = matches.filter((match) => match.severity === "high").length;
   const parts = [
     String(genes.length) + " " + plural(genes.length, "маркер", "маркера", "маркеров"),
     String(matches.length) + " " + plural(matches.length, "находка", "находки", "находок")
   ];
-  if (highCount) parts.push("высокий приоритет: " + highCount);
   geneticsSectionMeta.textContent = parts.join(" · ");
 }
 
 function updateLabsSectionMeta() {
   if (!labsSectionMeta) return;
   if (!labRecords.length) {
-    labsSectionMeta.textContent = "Нет анализов · загрузка открыта ниже";
+    labsSectionMeta.textContent = "Нет анализов";
     return;
   }
 
-  const metricCount = new Set(labRecords.flatMap((record) => record.values.map((value) => value.key))).size;
-  const activeSignals = labClinicalSignals().filter((signal) => signal.severity !== "low").length;
   const latestDate = [...labRecords].map((record) => record.date).sort().at(-1);
   labsSectionMeta.textContent = [
-    String(labRecords.length) + " " + plural(labRecords.length, "отчет", "отчета", "отчетов"),
-    String(metricCount) + " " + plural(metricCount, "показатель", "показателя", "показателей"),
-    latestDate ? "последний: " + formatDate(latestDate) : "",
-    activeSignals ? "важные находки: " + activeSignals : "без важных пороговых находок"
+    String(labRecords.length) + " " + plural(labRecords.length, "отчёт", "отчёта", "отчётов"),
+    latestDate ? "последний: " + formatDate(latestDate) : ""
   ].filter(Boolean).join(" · ");
 }
 
@@ -4425,7 +4408,7 @@ function updateMedicationsSectionMeta(medications, signals) {
   if (!medications.length) {
     medicationsSectionMeta.textContent = archivedCount
       ? `Нет текущих препаратов · в архиве ${archivedCount}`
-      : "Нет препаратов · добавление открыто ниже";
+      : "Нет препаратов";
     return;
   }
 
@@ -5104,7 +5087,8 @@ function renderMedicationProfile(signals) {
   const archive = archivedMedications();
   medicationList.innerHTML = medications.length
     ? medications.map((item) => renderMedicationRow(item)).join("")
-    : `<p class="file-status">Добавьте текущие препараты, чтобы сопоставить их с генетикой и анализами.</p>`;
+    : "";
+  medicationList.hidden = !medications.length;
   medicationArchive.innerHTML = renderMedicationArchive(archive);
 
   if (typeof medicationList.querySelectorAll === "function" && typeof medicationArchive.querySelectorAll === "function") {
@@ -6228,12 +6212,11 @@ function severityRank(value) {
 function render(matches, profile) {
   const genes = Object.keys(profile);
   geneCounter.textContent = `${genes.length} ${plural(genes.length, "ген", "гена", "генов")}`;
-  matchCounter.textContent = `${matches.length} ${plural(matches.length, "совпадение", "совпадения", "совпадений")}`;
   updateGeneticsSectionMeta(matches, genes);
+  summaryEl.hidden = !patientData.value.trim();
 
   if (!patientData.value.trim()) {
-    summaryEl.className = "summary empty";
-    summaryEl.textContent = "Загрузите пример или вставьте данные, чтобы увидеть важные gene-drug находки.";
+    summaryEl.textContent = "";
     resultsEl.innerHTML = "";
     renderHealthBlocks();
     return;
@@ -6249,9 +6232,8 @@ function render(matches, profile) {
     return;
   }
 
-  const highCount = matches.filter((match) => match.severity === "high").length;
   summaryEl.className = "summary";
-  summaryEl.textContent = `Найдено ${matches.length} ${plural(matches.length, "важная находка", "важные находки", "важных находок")}. ${highCount ? `Важно обсудить: ${highCount}. ` : ""}Обсудите эти пункты с врачом до любых изменений терапии.`;
+  summaryEl.textContent = "Обсудите эти находки с врачом, прежде чем менять лечение.";
 
   resultsEl.innerHTML = renderPriorityGroups(matches, renderCard);
   renderHealthBlocks();
@@ -6306,33 +6288,36 @@ function renderCard(match) {
         <span class="badge">${escapeHtml(match.evidenceLevel || `CPIC ${match.evidence}`)}</span>
       </div>
       <p class="recommendation">${escapeHtml(match.recommendation)}</p>
-      <div class="fact-grid">
-        <div class="fact">
-          <span>Ген</span>
-          <strong>${escapeHtml(match.gene)}</strong>
-        </div>
-        <div class="fact">
-          <span>Найдено</span>
-          <strong>${escapeHtml(match.foundBy)}</strong>
-        </div>
-        <div class="fact">
-          <span>Фенотип</span>
-          <strong>${escapeHtml(match.phenotype)}</strong>
-        </div>
-        <div class="fact">
-          <span>Приоритет</span>
-          <strong>${priorityLabel(match.severity)}</strong>
-        </div>
-        <div class="fact">
-          <span>Источник</span>
-          <strong>${escapeHtml(sourceLabel(match))}</strong>
-        </div>
-        <div class="fact">
-          <span>Применимость</span>
-          <strong>${escapeHtml(actionabilityLabel(match.actionability))}</strong>
-        </div>
-      </div>
-      <p class="source">Источник правила: ${escapeHtml(match.source)}</p>
+      <details class="genetic-evidence">
+        <summary>Данные и источники</summary>
+        <dl class="fact-grid">
+          <div class="fact">
+            <dt>Ген</dt>
+            <dd>${escapeHtml(match.gene)}</dd>
+          </div>
+          <div class="fact">
+            <dt>Найдено</dt>
+            <dd>${escapeHtml(match.foundBy)}</dd>
+          </div>
+          <div class="fact">
+            <dt>Фенотип</dt>
+            <dd>${escapeHtml(match.phenotype)}</dd>
+          </div>
+          <div class="fact">
+            <dt>Приоритет</dt>
+            <dd>${priorityLabel(match.severity)}</dd>
+          </div>
+          <div class="fact">
+            <dt>Источник</dt>
+            <dd>${escapeHtml(sourceLabel(match))}</dd>
+          </div>
+          <div class="fact">
+            <dt>Применимость</dt>
+            <dd>${escapeHtml(actionabilityLabel(match.actionability))}</dd>
+          </div>
+        </dl>
+        <p class="source">Источник правила: ${escapeHtml(match.source)}</p>
+      </details>
     </article>
   `;
 }
