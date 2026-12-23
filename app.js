@@ -3,7 +3,7 @@ const LAB_STORAGE_KEY = "pgx-agent-lab-records";
 const PROFILE_STORAGE_KEY = "pgx-agent-profiles";
 const ACTIVE_PROFILE_KEY = "pgx-agent-active-profile";
 const PARSER_VERSION = "2026-07-20.1";
-const DOCTOR_CONCLUSION_PARSER_VERSION = "2026-05-21.14";
+const DOCTOR_CONCLUSION_PARSER_VERSION = "2026-12-23.1";
 const SUPABASE_PAGE_SIZE = 1000;
 const KNOWN_BIRTH_DATES = new Set(["1981-06-06"]);
 const supabaseClient = window.supabase && window.PGX_SUPABASE
@@ -139,9 +139,9 @@ const doctorSummary = document.querySelector("#doctorSummary");
 const doctorParsed = document.querySelector("#doctorParsed");
 const doctorSignals = document.querySelector("#doctorSignals");
 const doctorReviewActions = document.querySelector("#doctorReviewActions");
-const doctorCorrectionPanel = document.querySelector("#doctorCorrectionPanel");
-const doctorDiagnosisEdit = document.querySelector("#doctorDiagnosisEdit");
-const doctorMedicationEdit = document.querySelector("#doctorMedicationEdit");
+const doctorReviewPreview = document.querySelector("#doctorReviewPreview");
+const doctorReviewStatus = document.querySelector("#doctorReviewStatus");
+const doctorItemEditor = document.querySelector("#doctorItemEditor");
 const addDoctorMedicationsButton = document.querySelector("#addDoctorMedications");
 let currentUser = null;
 let cloudReady = false;
@@ -159,6 +159,7 @@ let archivedMedicationVisibleCount = 10;
 let medicationArchiveOpen = false;
 let activeAppView = "now";
 let activeInlineSection = "";
+let doctorItemEdit = null;
 let labChartPoints = [];
 let activeLabChartPoint = -1;
 let labChartTouchStart = null;
@@ -223,8 +224,11 @@ confirmMedicationDelete?.addEventListener("click", confirmPendingMedicationDelet
 document.querySelector("#loadDoctorConclusion").addEventListener("click", loadDoctorConclusionFile);
 document.querySelector("#parseDoctorText").addEventListener("click", parseDoctorTextInput);
 document.querySelector("#addDoctorMedications").addEventListener("click", addDoctorMedicationsToProfile);
-document.querySelector("#editDoctorConclusion").addEventListener("click", showDoctorCorrectionForm);
-document.querySelector("#applyDoctorCorrections").addEventListener("click", applyDoctorCorrections);
+document.querySelector("#doctorItemForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  saveDoctorItemEdit();
+});
+document.querySelector("#cancelDoctorItem").addEventListener("click", () => doctorItemEditor.close());
 document.querySelector("#deleteDoctorConclusion").addEventListener("click", deleteDoctorConclusion);
 document.querySelector("#clearDoctorConclusion").addEventListener("click", clearDoctorConclusion);
 document.querySelector("#clear").addEventListener("click", () => {
@@ -1532,7 +1536,7 @@ async function loadDoctorConclusionFile() {
     doctorText.value = text;
     const parsed = parseDoctorConclusion(text);
     saveDoctorConclusion(text, parsed, { reviewStatus: "pending", newId: true });
-    reconcileDraftDoctorMedications(parsed, { doctorConclusionId: currentDoctorConclusion().id });
+    doctorInputDrawer.open = false;
     logActivity({
       type: "doctor",
       title: "Загружено заключение врача",
@@ -1540,8 +1544,10 @@ async function loadDoctorConclusionFile() {
       target: "doctor"
     });
     doctorStatus.className = "file-status";
-    doctorStatus.textContent = `Данные перенесены из файла: ${file.name}. Сверьте черновик и подтвердите перед добавлением лекарств в профиль.`;
+    doctorStatus.textContent = `Данные перенесены из файла: ${file.name}.`;
+    doctorReviewStatus.textContent = "";
     renderDoctorConclusion();
+    doctorParsed.scrollIntoView?.({ block: "nearest" });
   } catch (error) {
     doctorStatus.className = "file-status error";
     doctorStatus.textContent = `Не удалось прочитать файл: ${error.message || "unknown error"}.`;
@@ -1559,9 +1565,12 @@ function parseDoctorTextInput() {
   const previous = currentDoctorConclusion();
   saveDoctorConclusion(doctorText.value, parsed, {
     reviewStatus: "pending",
-    newId: normalizeText(previous.text || "") !== normalizeText(doctorText.value)
+    newId: normalizeText(previous.text || "") !== normalizeText(doctorText.value),
+    confirmedDiagnosisKeys: [],
+    confirmedMedicationKeys: [],
+    questionDecisions: {}
   });
-  reconcileDraftDoctorMedications(parsed, { doctorConclusionId: currentDoctorConclusion().id });
+  doctorInputDrawer.open = false;
   logActivity({
     type: "doctor",
     title: "Добавлен текст заключения",
@@ -1570,7 +1579,9 @@ function parseDoctorTextInput() {
   });
   doctorStatus.className = "file-status";
   doctorStatus.textContent = "Данные перенесены в черновик. Сверьте распознавание и подтвердите перед добавлением лекарств в профиль.";
+  doctorReviewStatus.textContent = "";
   renderDoctorConclusion();
+  doctorParsed.scrollIntoView?.({ block: "nearest" });
 }
 
 function clearDoctorConclusion() {
@@ -1579,6 +1590,7 @@ function clearDoctorConclusion() {
   saveDoctorConclusion("", { diagnoses: [], medications: [] }, { reviewStatus: "" });
   doctorStatus.className = "file-status";
   doctorStatus.textContent = "Форма заключения очищена.";
+  doctorReviewStatus.textContent = "";
   renderDoctorConclusion();
 }
 
@@ -1598,6 +1610,7 @@ function deleteDoctorConclusion() {
   });
   doctorStatus.className = "file-status";
   doctorStatus.textContent = "Заключение удалено. Подтвержденные лекарства в лекарственном профиле сохранены.";
+  doctorReviewStatus.textContent = doctorStatus.textContent;
   renderDoctorConclusion();
   renderHealthBlocks();
 }
@@ -1609,6 +1622,9 @@ function currentDoctorConclusion() {
 function refreshDoctorConclusionParse(profile = getActiveProfile()) {
   const conclusion = profile?.metadata?.doctorConclusion;
   if (!conclusion?.text?.trim() || conclusion.parserVersion === DOCTOR_CONCLUSION_PARSER_VERSION) return;
+  // The preceding parser version may contain manual edits indistinguishable from raw OCR.
+  if (conclusion.reviewStatus === "confirmed" || conclusion.parserVersion === "2026-05-21.14" ||
+      conclusion.confirmedDiagnosisKeys?.length || conclusion.confirmedMedicationKeys?.length) return;
   profile.metadata = {
     ...(profile.metadata || {}),
     doctorConclusion: {
@@ -1616,12 +1632,10 @@ function refreshDoctorConclusionParse(profile = getActiveProfile()) {
       id: conclusion.id || createDoctorConclusionId(),
       parsed: parseDoctorConclusion(conclusion.text),
       reviewStatus: "pending",
-      correctionOpen: false,
       parserVersion: DOCTOR_CONCLUSION_PARSER_VERSION,
       updatedAt: new Date().toISOString()
     }
   };
-  reconcileDraftDoctorMedications(profile.metadata.doctorConclusion.parsed, { doctorConclusionId: profile.metadata.doctorConclusion.id });
   saveCurrentProfileData();
 }
 
@@ -1639,9 +1653,9 @@ function saveDoctorConclusion(text, parsed, options = {}) {
       text,
       parsed,
       reviewStatus: options.reviewStatus ?? previous.reviewStatus ?? "pending",
-      correctionOpen: options.correctionOpen ?? previous.correctionOpen ?? false,
-      confirmedDiagnosisKeys: options.newId ? [] : options.confirmedDiagnosisKeys ?? previous.confirmedDiagnosisKeys ?? [],
-      confirmedMedicationKeys: options.newId ? [] : options.confirmedMedicationKeys ?? previous.confirmedMedicationKeys ?? [],
+      confirmedDiagnosisKeys: options.confirmedDiagnosisKeys ?? (options.newId ? [] : previous.confirmedDiagnosisKeys ?? []),
+      confirmedMedicationKeys: options.confirmedMedicationKeys ?? (options.newId ? [] : previous.confirmedMedicationKeys ?? []),
+      questionDecisions: options.questionDecisions ?? (options.newId ? {} : previous.questionDecisions ?? {}),
       parserVersion: DOCTOR_CONCLUSION_PARSER_VERSION,
       updatedAt: new Date().toISOString()
     }
@@ -1652,8 +1666,20 @@ function saveDoctorConclusion(text, parsed, options = {}) {
 function parseDoctorConclusion(text) {
   return {
     diagnoses: extractDoctorDiagnoses(text),
-    medications: extractDoctorMedications(text)
+    medications: extractDoctorMedications(text),
+    questions: extractDoctorQuestions(text)
   };
+}
+
+function doctorDiscussionLine(line) {
+  const content = line.replace(/^\s*(?:\d+[\).:-]|[-•*])\s*/, "")
+    .replace(/^\s*(?:(?:общие\s+)?рекомендации|рекомендовано|назначено|назначения)\s*[:\-]\s*/i, "");
+  const match = content.match(/^(?:(?:на|при)\s+(?:следующ|повторн)[^:.;\n]{0,80}[:\-]?\s*)?обсудить[\s,:]+(.+)$/i);
+  return match?.[1]?.trim() || "";
+}
+
+function extractDoctorQuestions(text) {
+  return [...new Set(cleanupExtractedText(text || "").split("\n").map(line => doctorDiscussionLine(line.trim())).filter(Boolean))];
 }
 
 function extractDoctorDiagnoses(text) {
@@ -1823,6 +1849,10 @@ function doctorMedicationCandidateLines(text) {
 
   for (const line of lines) {
     const normalized = normalizeText(line);
+    if (doctorDiscussionLine(line)) {
+      if (/^(?:на|при)\s+(?:следующ|повторн)/i.test(line)) inPrescriptionBlock = false;
+      continue;
+    }
     if (isPrescriptionBlockHeader(line)) {
       inPrescriptionBlock = true;
       const rest = line.replace(/^\s*(?:(?:общие\s+)?рекомендации|рекомендовано|назначено|назначения|медикаментозная\s+терапия|лечение|терапия|схема\s+лечения)\s*[:\-]?\s*/i, "").trim();
@@ -2012,6 +2042,9 @@ function extractMedicationDose(line, alias) {
   }
   const doseMatch = doseSource.match(/(\d+(?:[,.]\d+)?\s*(?:мг|мкг|г|ед|ме|мл|таб|кап)(?:\s*[-–—:]?\s*[^.;,\n]{0,90})?)/i);
   if (doseMatch) return normalizeDoctorRegimen(doseMatch[1]);
+  if (/^(?:принимать\s+)?(?:до\s+еды|после\s+еды|во\s+время\s+еды|натощак|утром|вечером|на\s+ночь)(?=\s|[.,;]|$)/i.test(doseSource)) {
+    return normalizeDoctorRegimen(doseSource);
+  }
   return "";
 }
 
@@ -2030,77 +2063,106 @@ function findSourceLine(text, patterns) {
 
 function addDoctorMedicationsToProfile() {
   const conclusion = currentDoctorConclusion();
-  const parsed = conclusion.parsed || { medications: [] };
+  if (!canFinishDoctorReview(conclusion)) return;
+  const parsed = conclusion.parsed;
   const sync = syncDoctorMedicationsToProfile(parsed, {
     doctorConclusionId: conclusion.id,
     recognitionStatus: "confirmed",
-    needsConfirmation: false
+    needsConfirmation: false,
+    deferSave: true
   });
-  saveDoctorConclusion(conclusion.text || doctorText.value, parsed, { reviewStatus: "confirmed", correctionOpen: false });
+  saveDoctorConclusion(conclusion.text, parsed, { reviewStatus: "confirmed" });
   logActivity({
     type: "doctor",
     title: "Подтверждён разбор заключения",
     body: medicationSyncSummaryText(sync),
     target: "doctor"
   });
-  doctorStatus.className = "file-status";
-  doctorStatus.textContent = medicationSyncStatusText(sync);
+  doctorReviewStatus.textContent = medicationSyncStatusText(sync);
   renderDoctorConclusion();
   renderHealthBlocks();
 }
 
-function showDoctorCorrectionForm(options = {}) {
+function doctorMedicationSource(item, conclusion) {
+  const quote = item?.sourceLine?.trim();
+  const compact = (value) => cleanupExtractedText(value).replace(/\s+/g, " ");
+  return quote && compact(conclusion.text || "").includes(compact(quote)) ? quote : "";
+}
+
+function openDoctorItemEditor(type, key = "") {
   const conclusion = currentDoctorConclusion();
-  const parsed = conclusion.parsed || { diagnoses: [], medications: [] };
-  const confirmedDiagnosisKeys = new Set(conclusion.confirmedDiagnosisKeys || []);
-  const confirmedMedicationKeys = new Set(conclusion.confirmedMedicationKeys || []);
-  if (options.type === "diagnosis" && options.key) confirmedDiagnosisKeys.delete(options.key);
-  if (options.type === "medication" && options.key) confirmedMedicationKeys.delete(options.key);
-  doctorDiagnosisEdit.value = (parsed.diagnoses || []).map((item) => item.label).join("\n");
-  doctorMedicationEdit.value = (parsed.medications || [])
-    .map((item) => [item.name, item.dose].filter(Boolean).join(" "))
-    .join("\n");
-  saveDoctorConclusion(conclusion.text || doctorText.value, parsed, {
-    reviewStatus: "pending",
-    correctionOpen: true,
-    confirmedDiagnosisKeys: [...confirmedDiagnosisKeys],
-    confirmedMedicationKeys: [...confirmedMedicationKeys]
-  });
-  renderDoctorConclusion();
+  const medication = type === "medication";
+  const items = (medication ? conclusion.parsed.medications : conclusion.parsed.diagnoses) || [];
+  const itemKey = medication ? doctorMedicationReviewKey : doctorDiagnosisKey;
+  const item = items.find((entry) => itemKey(entry) === key);
+  if (!conclusion.text || (key && !item)) return;
+  doctorItemEdit = { type, key, conclusionId: conclusion.id };
+  document.querySelector("#doctorItemEditorTitle").textContent = (item ? "Исправить " : "Добавить ") + (medication ? "назначение" : "диагноз");
+  document.querySelector("#doctorItemNameLabel").textContent = medication ? "Название препарата" : "Диагноз";
+  const nameInput = document.querySelector("#doctorItemName");
+  const doseInput = document.querySelector("#doctorItemDose");
+  nameInput.value = item?.name || item?.label || "";
+  nameInput.setCustomValidity?.("");
+  doseInput.value = item?.dose || "";
+  document.querySelector("#doctorItemDoseField").hidden = !medication;
+  const quote = medication && doctorMedicationSource(item, conclusion);
+  const source = document.querySelector("#doctorItemSource");
+  source.hidden = !quote;
+  source.textContent = quote ? `Из заключения: ${quote}` : "";
+  if (quote) doseInput.setAttribute("aria-describedby", "doctorItemSource");
+  else doseInput.removeAttribute("aria-describedby");
+  doctorItemEditor.showModal();
+  (quote ? doseInput : nameInput).focus();
 }
 
-function applyDoctorCorrections() {
-  const diagnoses = parseManualDoctorDiagnoses(doctorDiagnosisEdit.value);
-  const medications = extractDoctorMedications(`Рекомендовано:\n${doctorMedicationEdit.value}`);
-  saveDoctorConclusion(doctorText.value || currentDoctorConclusion().text || "", { diagnoses, medications }, {
+function saveDoctorItemEdit() {
+  const conclusion = currentDoctorConclusion();
+  if (!doctorItemEdit || conclusion.id !== doctorItemEdit.conclusionId) return;
+  const nameInput = document.querySelector("#doctorItemName");
+  const name = nameInput.value.trim();
+  if (!name) {
+    nameInput.setCustomValidity("Заполните поле.");
+    nameInput.reportValidity();
+    nameInput.setCustomValidity("");
+    return;
+  }
+  const { type, key } = doctorItemEdit;
+  const medication = type === "medication";
+  const field = medication ? "medications" : "diagnoses";
+  const itemKey = medication ? doctorMedicationReviewKey : doctorDiagnosisKey;
+  const items = conclusion.parsed[field] || [];
+  const previous = items.find((entry) => itemKey(entry) === key);
+  if (key && !previous) return;
+  const detected = medication ? findMedicationForSegment(name)?.medication : null;
+  const item = medication ? {
+    name, dose: document.querySelector("#doctorItemDose").value.trim(),
+    substance: detected?.substance || "", substanceLabel: detected?.label || "", group: detected?.group || "",
+    note: "Из заключения врача", sourceLine: previous?.sourceLine || ""
+  } : {
+    key: previous?.key || `manual_${normalizeText(name)}`, label: name,
+    attention: extractDoctorDiagnoses(`Диагноз: ${name}`)[0]?.attention || diagnosisAttention("manual"),
+    sourceLine: previous?.sourceLine || "Исправлено вручную"
+  };
+  if (items.some((entry) => entry !== previous && itemKey(entry) === itemKey(item))) {
+    nameInput.setCustomValidity("Этот пункт уже есть в черновике.");
+    nameInput.reportValidity();
+    nameInput.setCustomValidity("");
+    return;
+  }
+  const confirmed = doctorReviewKeys(conclusion, type).filter((entry) => entry !== key && entry !== itemKey(item));
+  saveDoctorConclusion(conclusion.text, {
+    ...conclusion.parsed,
+    [field]: previous ? items.map((entry) => entry === previous ? item : entry) : [...items, item]
+  }, {
     reviewStatus: "pending",
-    correctionOpen: false
+    confirmedDiagnosisKeys: medication ? doctorReviewKeys(conclusion, "diagnosis") : confirmed,
+    confirmedMedicationKeys: medication ? confirmed : doctorReviewKeys(conclusion, "medication")
   });
-  reconcileDraftDoctorMedications({ diagnoses, medications }, { doctorConclusionId: currentDoctorConclusion().id });
-  logActivity({
-    type: "doctor",
-    title: "Исправлен черновик заключения",
-    body: `${diagnoses.length} ${plural(diagnoses.length, "диагноз", "диагноза", "диагнозов")}, ${medications.length} ${plural(medications.length, "назначение", "назначения", "назначений")} после ручной правки.`,
-    target: "doctor"
-  });
-  doctorStatus.className = "file-status";
-  doctorStatus.textContent = "Исправления сохранены. Сверьте результат и подтвердите распознавание.";
+  doctorItemEditor.close();
+  doctorItemEdit = null;
+  doctorReviewStatus.textContent = "Исправление сохранено в черновике.";
   renderDoctorConclusion();
-}
-
-function parseManualDoctorDiagnoses(text) {
-  const lines = cleanupExtractedText(text || "").split("\n").map((line) => line.trim()).filter(Boolean);
-  const detected = extractDoctorDiagnoses(lines.join("\n"));
-  const detectedLabels = new Set(detected.map((item) => normalizeText(item.label)));
-  const custom = lines
-    .filter((line) => !detectedLabels.has(normalizeText(line)))
-    .map((line, index) => ({
-      key: `manual_${index + 1}`,
-      label: line,
-      attention: diagnosisAttention("manual"),
-      sourceLine: "Исправлено вручную"
-    }));
-  return [...detected, ...custom];
+  focusDoctorReviewItem(type, itemKey(item));
 }
 
 function syncDoctorMedicationsToProfile(parsed, options = {}) {
@@ -2178,7 +2240,12 @@ function syncDoctorMedicationsToProfile(parsed, options = {}) {
     return true;
   });
   const merged = [...syncedExisting, ...fresh];
-  saveCurrentMedications(merged);
+  if (options.deferSave) {
+    const profile = getActiveProfile();
+    profile.metadata = { ...(profile.metadata || {}), medications: merged };
+  } else {
+    saveCurrentMedications(merged);
+  }
   return {
     added: fresh.length,
     updated,
@@ -2205,46 +2272,6 @@ function medicationSyncStatusText(sync) {
   if (sync.added) return `Распознавание подтверждено. Назначения добавлены в лекарственный профиль: ${sync.added}.`;
   if (sync.duplicates?.length) return `Распознавание подтверждено. Эти назначения уже были в профиле и не продублированы: ${sync.duplicates.join(", ")}. Обновлена дата последней загрузки.`;
   return "Распознавание подтверждено. Новых назначений для добавления не найдено.";
-}
-
-function reconcileDraftDoctorMedications(parsed, options = {}) {
-  const doctorConclusionId = options.doctorConclusionId || currentDoctorConclusion().id || "";
-  const expected = new Map((parsed.medications || []).map((item) => [medicationUniqueKey(item), item]));
-  const current = currentMedications();
-  let changed = false;
-  const reconciled = [];
-
-  for (const item of current) {
-    if (!isDoctorConclusionMedication(item, doctorConclusionId)) {
-      reconciled.push(item);
-      continue;
-    }
-
-    const expectedItem = expected.get(medicationUniqueKey(item));
-    if (!expectedItem) {
-      changed = true;
-      continue;
-    }
-
-    const updated = enrichMedication({
-      ...item,
-      name: expectedItem.name,
-      dose: expectedItem.dose,
-      note: expectedItem.note,
-      substance: expectedItem.substance,
-      substanceLabel: expectedItem.substanceLabel,
-      group: expectedItem.group,
-      sourceName: "doctor conclusion",
-      doctorConclusionId: doctorConclusionId || item.doctorConclusionId || "",
-      recognitionStatus: item.recognitionStatus || "draft",
-      sourceLine: expectedItem.sourceLine,
-      needsConfirmation: item.needsConfirmation ?? false
-    });
-    changed = changed || JSON.stringify(updated) !== JSON.stringify(item);
-    reconciled.push(updated);
-  }
-
-  if (changed) saveCurrentMedications(reconciled);
 }
 
 function isDoctorConclusionMedication(item, doctorConclusionId = "") {
@@ -3006,17 +3033,17 @@ function renderDoctorConclusion() {
   const parsed = conclusion.parsed || { diagnoses: [], medications: [] };
   const diagnoses = parsed.diagnoses || [];
   const medications = parsed.medications || [];
-  const signals = doctorConclusionSignals(parsed);
   const total = diagnoses.length + medications.length;
   const hasConclusion = Boolean(conclusion.text?.trim());
   const confirmed = conclusion.reviewStatus === "confirmed";
+  const signals = confirmed ? doctorConclusionSignals(parsed) : [];
 
   doctorCounter.textContent = `${total} ${plural(total, "пункт", "пункта", "пунктов")}`;
-  if (doctorPanelTitle) doctorPanelTitle.textContent = hasConclusion ? "Сверьте черновик" : "Загрузите заключение";
-  doctorReviewActions.hidden = !hasConclusion;
-  addDoctorMedicationsButton.disabled = !medications.length || confirmed;
-  addDoctorMedicationsButton.innerHTML = `${doctorIcon("check")}${confirmed ? "Лекарства добавлены" : "Подтвердить всё"}`;
-  doctorCorrectionPanel.hidden = !hasConclusion || !conclusion.correctionOpen;
+  doctorCounter.hidden = hasConclusion;
+  if (doctorPanelTitle) doctorPanelTitle.textContent = confirmed ? "Заключение врача" : hasConclusion ? "Проверьте заключение" : "Загрузите заключение";
+  doctorReviewActions.hidden = doctorReviewPreview.hidden = !hasConclusion || confirmed;
+  addDoctorMedicationsButton.disabled = !canFinishDoctorReview(conclusion);
+  document.querySelector("#deleteDoctorConclusion").hidden = !hasConclusion;
   updateDoctorSectionMeta(parsed, signals);
 
   if (!hasConclusion) {
@@ -3024,44 +3051,25 @@ function renderDoctorConclusion() {
     doctorSummary.innerHTML = renderDoctorStartSummary();
     doctorParsed.innerHTML = "";
     doctorSignals.innerHTML = "";
-    doctorReviewActions.hidden = true;
-    doctorCorrectionPanel.hidden = true;
+    doctorReviewPreview.innerHTML = "";
     bindDoctorContextActions();
     return;
   }
 
-  doctorSummary.className = "doctor-review-summary";
-  doctorSummary.innerHTML = renderDoctorSummary(conclusion, diagnoses, medications, signals);
+  doctorSummary.className = "doctor-review-state";
+  doctorSummary.innerHTML = `<span class="doctor-status-pill ${confirmed ? "confirmed" : "pending"}">${confirmed ? "Распознавание подтверждено" : "Ожидает подтверждения"}</span>`;
+  const sourceOpen = doctorParsed.querySelector(".doctor-review-source")?.open ?? window.matchMedia?.("(min-width: 900px)").matches;
   doctorParsed.innerHTML = renderDoctorParsed(parsed, conclusion);
+  const source = doctorParsed.querySelector(".doctor-review-source");
+  if (source) source.open = Boolean(sourceOpen);
+  doctorReviewPreview.innerHTML = confirmed ? "" : renderDoctorReviewPreview(conclusion);
   doctorSignals.innerHTML = confirmed
     ? `${renderDoctorContextPlan(parsed, signals, confirmed)}${signals.length ? renderPriorityGroups(signals, renderDoctorSignal) : ""}`
-    : renderDoctorDraftChecks(parsed, signals);
+    : "";
   bindDoctorReviewActions();
   bindDoctorContextActions();
 }
 
-function renderDoctorSummary(conclusion, diagnoses, medications, signals) {
-  const confirmed = conclusion.reviewStatus === "confirmed";
-  const highCount = confirmed ? signals.filter((signal) => signal.severity === "high").length : 0;
-  return `
-    <div class="doctor-review-hero">
-      <div class="doctor-review-copy">
-        <div class="status-row">
-          <span class="doctor-status-pill ${confirmed ? "confirmed" : "pending"}">${doctorIcon(confirmed ? "check" : "clock", "status-icon")}${confirmed ? "Распознавание подтверждено" : "Ожидает подтверждения"}</span>
-        </div>
-        <strong>${confirmed ? "Теперь можно собрать полную картину" : "Сверьте черновик"}</strong>
-        <p>${confirmed ? "Мы добавили назначения в лекарственный профиль. Следующий шаг — понять, каких данных не хватает для уверенной проверки." : "Можно подтвердить все пункты сразу или каждый по отдельности."}</p>
-        ${renderDoctorProgress(confirmed ? "context" : "review")}
-        <div class="doctor-review-metrics" aria-label="Краткая сводка заключения">
-          ${renderDoctorMetric("file", diagnoses.length, "диагнозов")}
-          ${renderDoctorMetric("pill", medications.length, "назначения")}
-          ${renderDoctorMetric("shield", signals.length, confirmed ? "сверено" : "будут сверены")}
-          ${renderDoctorMetric("alert", highCount, "срочных вопросов")}
-        </div>
-      </div>
-    </div>
-  `;
-}
 
 function renderDoctorStartSummary() {
   return `
@@ -3108,43 +3116,78 @@ function renderDoctorProgress(activeStep = "start") {
   `;
 }
 
-function renderDoctorMetric(iconName, value, label) {
-  return `
-    <span class="doctor-review-metric">
-      ${doctorIcon(iconName, "summary-icon")}
-      <strong>${escapeHtml(String(value))}</strong>
-      <span>${escapeHtml(label)}</span>
-    </span>
-  `;
-}
-
 function renderDoctorParsed(parsed, conclusion = currentDoctorConclusion()) {
   const diagnoses = parsed.diagnoses || [];
   const medications = parsed.medications || [];
   return `
-    <div class="doctor-grid">
-      <section class="decision-section doctor-review-section">
+    <div class="doctor-review-layout">
+      <details class="doctor-review-source">
+        <summary>Сверить с заключением</summary>
+        <pre>${escapeHtml(conclusion.text)}</pre>
+      </details>
+      <div class="doctor-review-list">
+      <section class="doctor-review-section">
         <div class="section-title">
           <div>
             <h3>Диагнозы</h3>
-            <p>Сверьте пункты из заключения.</p>
           </div>
           <span class="mini-counter">${diagnoses.length}</span>
         </div>
         ${diagnoses.length ? diagnoses.map((item) => renderDoctorDiagnosisItem(item, conclusion)).join("") : `<p class="file-status">Диагнозы не распознаны. Можно уточнить текст вручную.</p>`}
+        <button class="secondary-button quiet" type="button" data-doctor-add="diagnosis">Добавить диагноз</button>
       </section>
-      <section class="decision-section doctor-review-section">
+      <section class="doctor-review-section">
         <div class="section-title">
           <div>
-            <h3>2. Назначения</h3>
-            <p>Сверьте препарат и режим приёма.</p>
+            <h3>Назначения</h3>
           </div>
           <span class="mini-counter">${medications.length}</span>
         </div>
-        ${medications.length ? medications.map((item) => renderDoctorMedicationItem(item, conclusion)).join("") : `<p class="file-status">Назначения не распознаны. Можно добавить препараты вручную в лекарственном профиле.</p>`}
+        ${medications.length ? medications.map((item) => renderDoctorMedicationItem(item, conclusion)).join("") : `<p class="file-status">Назначения не распознаны.</p>`}
+        <button class="secondary-button quiet" type="button" data-doctor-add="medication">Добавить назначение</button>
       </section>
+      ${renderDoctorQuestions(conclusion)}
+      </div>
     </div>
   `;
+}
+
+function doctorQuestionText(question) {
+  const text = question.replace(/[.?!]+$/, "");
+  return text.charAt(0).toUpperCase() + text.slice(1) + "?";
+}
+
+function renderDoctorQuestions(conclusion) {
+  const confirmed = conclusion.reviewStatus === "confirmed";
+  const rows = (conclusion.parsed.questions || []).map((question, index) => {
+    const decision = conclusion.questionDecisions?.[question];
+    if (confirmed && decision !== "added") return "";
+    return `<article class="doctor-review-item">
+      <div class="doctor-review-main">
+        <strong>${escapeHtml(doctorQuestionText(question))}</strong>
+        ${decision && !confirmed ? `<p class="review-detail">${decision === "added" ? "В списке вопросов" : "Вопрос пропущен"}</p>` : ""}
+      </div>
+      ${confirmed ? "" : `<div class="doctor-review-actions">
+        ${decision ? `<button class="secondary-button quiet" type="button" data-doctor-question="${index}" data-question-decision="">${decision === "added" ? "Убрать из списка" : "Отменить пропуск"}</button>`
+          : `<button class="secondary-button quiet doctor-question-add" type="button" data-doctor-question="${index}" data-question-decision="added">В список вопросов</button>
+             <button class="secondary-button quiet" type="button" data-doctor-question="${index}" data-question-decision="skipped">Пропустить</button>`}
+      </div>`}
+    </article>`;
+  }).join("");
+  return rows ? `<section class="doctor-review-section"><div class="section-title"><h3>Уточнить у врача</h3></div>${rows}</section>` : "";
+}
+
+function renderDoctorReviewPreview(conclusion) {
+  const medications = (conclusion.parsed.medications || []).filter(item =>
+    isDoctorReviewItemAccepted(conclusion, "medication", doctorMedicationReviewKey(item)));
+  const questions = (conclusion.parsed.questions || []).filter(question => conclusion.questionDecisions?.[question] === "added");
+  const pending = doctorReviewPendingCount(conclusion);
+  return `<p role="status">${pending ? `Ждут проверки: ${pending}` : "Все пункты проверены"}</p>
+    <h3>В лекарственный профиль</h3>
+    ${medications.length ? `<ul>${medications.map(item => `<li><strong>${escapeHtml(item.name)}</strong>
+      <span class="review-detail">${escapeHtml(item.dose || "Доза и режим не указаны")}</span></li>`).join("")}</ul>`
+      : `<p class="review-detail">Нет подтверждённых назначений.</p>`}
+    ${questions.length ? `<h3>В список вопросов врачу</h3><ul>${questions.map(question => `<li>${escapeHtml(doctorQuestionText(question))}</li>`).join("")}</ul>` : ""}`;
 }
 
 function renderDoctorDiagnosisItem(item, conclusion) {
@@ -3156,9 +3199,10 @@ function renderDoctorDiagnosisItem(item, conclusion) {
             <div class="doctor-review-main">
               <div class="doctor-review-title">
             <strong>${escapeHtml(item.label)}</strong>
-                ${confirmed || accepted ? `<span class="diagnosis-tag ${escapeHtml(item.attention?.level || "moderate")}">${escapeHtml(item.attention?.label || "Требует наблюдения")}</span>` : `<span class="diagnosis-tag feature">диагноз</span>`}
+                ${confirmed ? `<span class="diagnosis-tag ${escapeHtml(item.attention?.level || "moderate")}">${escapeHtml(item.attention?.label || "Требует наблюдения")}</span>` : ""}
               </div>
               <p class="review-detail">${escapeHtml(item.sourceLine || "Источник: заключение")}</p>
+              ${accepted && !confirmed ? `<p class="review-detail">Подтверждено</p>` : ""}
             </div>
             ${renderDoctorItemActions("diagnosis", key, accepted)}
           </article>
@@ -3168,14 +3212,18 @@ function renderDoctorDiagnosisItem(item, conclusion) {
 function renderDoctorMedicationItem(item, conclusion) {
   const key = doctorMedicationReviewKey(item);
   const accepted = isDoctorReviewItemAccepted(conclusion, "medication", key);
+  const quote = doctorMedicationSource(item, conclusion);
   return `
           <article class="doctor-review-item ${accepted ? "is-accepted" : ""}">
             <div class="doctor-review-main">
               <div class="doctor-review-title">
             <strong>${escapeHtml(item.name)}</strong>
-                ${item.substanceLabel ? `<span class="diagnosis-tag feature">${escapeHtml(item.substanceLabel)}</span>` : `<span class="diagnosis-tag feature">вещество не определено</span>`}
+                ${item.substanceLabel && normalizeText(item.substanceLabel) !== normalizeText(item.name)
+                  ? `<span class="diagnosis-tag feature">${escapeHtml(item.substanceLabel)}</span>` : ""}
               </div>
-              <p class="review-detail">${escapeHtml(item.dose || "доза не распознана")}</p>
+              <p class="review-detail">${conclusion.reviewStatus !== "confirmed" ? "В черновике: " : ""}${escapeHtml(item.dose || "Доза и режим не указаны")}</p>
+              ${quote && conclusion.reviewStatus !== "confirmed" ? `<p class="review-detail doctor-source-line">Из заключения: ${escapeHtml(quote)}</p>` : ""}
+              ${accepted && conclusion.reviewStatus !== "confirmed" ? `<p class="review-detail">Подтверждено</p>` : ""}
             </div>
             ${renderDoctorItemActions("medication", key, accepted)}
           </article>
@@ -3195,27 +3243,6 @@ function renderDoctorItemActions(type, key, accepted) {
       <button class="doctor-icon-button accept-item" type="button" data-doctor-confirm-${type}="${escapeHtml(key)}" title="Отметить как верное" aria-label="Отметить как верное">${doctorIcon("check")}</button>
       <button class="doctor-icon-button" type="button" data-doctor-edit-${type}="${escapeHtml(key)}" title="Изменить" aria-label="Изменить">${doctorIcon("pencil")}</button>
       <button class="doctor-icon-button danger-action" type="button" data-doctor-remove-${type}="${escapeHtml(key)}" title="Удалить" aria-label="Удалить">${doctorIcon("trash")}</button>
-    </div>
-  `;
-}
-
-function renderDoctorDraftChecks(parsed, signals = []) {
-  return `
-    <div class="doctor-draft-checks">
-      <section class="decision-section">
-        <div class="section-title">
-          <div>
-            <h3>Что будет после проверки</h3>
-            <p>Пока распознавание не подтверждено, подсказки не показываются.</p>
-          </div>
-        </div>
-        <div class="checklist">
-          <div class="check-item"><span class="check-mark">1</span><span>Лекарства попадут в профиль с действующими веществами.</span></div>
-          <div class="check-item"><span class="check-mark">2</span><span>Приложение покажет, каких данных не хватает для проверки назначений.</span></div>
-          <div class="check-item"><span class="check-mark">3</span><span>После добавления контекста появятся связи с анализами, генетикой и лекарственным профилем.</span></div>
-        </div>
-      </section>
-      ${renderDoctorContextPlan(parsed, signals, false)}
     </div>
   `;
 }
@@ -3390,11 +3417,33 @@ function bindDoctorReviewActions() {
     button.addEventListener("click", () => removeDoctorReviewItem("medication", button.dataset.doctorRemoveMedication));
   });
   doctorParsed.querySelectorAll("[data-doctor-edit-diagnosis]").forEach((button) => {
-    button.addEventListener("click", () => showDoctorCorrectionForm({ type: "diagnosis", key: button.dataset.doctorEditDiagnosis }));
+    button.addEventListener("click", () => openDoctorItemEditor("diagnosis", button.dataset.doctorEditDiagnosis));
   });
   doctorParsed.querySelectorAll("[data-doctor-edit-medication]").forEach((button) => {
-    button.addEventListener("click", () => showDoctorCorrectionForm({ type: "medication", key: button.dataset.doctorEditMedication }));
+    button.addEventListener("click", () => openDoctorItemEditor("medication", button.dataset.doctorEditMedication));
   });
+  doctorParsed.querySelectorAll("[data-doctor-add]").forEach((button) => {
+    button.addEventListener("click", () => openDoctorItemEditor(button.dataset.doctorAdd));
+  });
+  doctorParsed.querySelectorAll("[data-doctor-question]").forEach((button) => {
+    button.addEventListener("click", () => setDoctorQuestionDecision(Number(button.dataset.doctorQuestion), button.dataset.questionDecision));
+  });
+}
+
+function focusDoctorReviewItem(type, key, action = "confirm") {
+  const attr = `doctor-${action}-${type}`;
+  [...(doctorParsed.querySelectorAll?.(`[data-${attr}]`) || [])]
+    .find(button => button.getAttribute(`data-${attr}`) === key)?.focus();
+}
+
+function setDoctorQuestionDecision(index, decision) {
+  const conclusion = currentDoctorConclusion();
+  const question = conclusion.parsed.questions?.[index];
+  if (!question || conclusion.reviewStatus === "confirmed") return;
+  const decisions = { ...conclusion.questionDecisions, [question]: decision };
+  saveDoctorConclusion(conclusion.text, conclusion.parsed, { questionDecisions: decisions });
+  renderDoctorConclusion();
+  doctorParsed.querySelector(`[data-doctor-question="${index}"]`)?.focus?.();
 }
 
 function doctorDiagnosisKey(item) {
@@ -3406,60 +3455,51 @@ function doctorMedicationReviewKey(item) {
 }
 
 function isDoctorReviewItemAccepted(conclusion, type, key) {
-  if (conclusion.reviewStatus === "confirmed") return true;
-  const keys = type === "diagnosis" ? conclusion.confirmedDiagnosisKeys : conclusion.confirmedMedicationKeys;
-  return Array.isArray(keys) && keys.includes(key);
+  return doctorReviewKeys(conclusion, type).includes(key);
+}
+
+function doctorReviewKeys(conclusion, type) {
+  const diagnosis = type === "diagnosis";
+  if (conclusion.reviewStatus === "confirmed") {
+    return (conclusion.parsed[diagnosis ? "diagnoses" : "medications"] || []).map(diagnosis ? doctorDiagnosisKey : doctorMedicationReviewKey);
+  }
+  return (diagnosis ? conclusion.confirmedDiagnosisKeys : conclusion.confirmedMedicationKeys) || [];
+}
+
+function doctorReviewPendingCount(conclusion) {
+  const { diagnoses = [], medications = [] } = conclusion.parsed;
+  return diagnoses.filter(item => !isDoctorReviewItemAccepted(conclusion, "diagnosis", doctorDiagnosisKey(item))).length +
+    medications.filter(item => !isDoctorReviewItemAccepted(conclusion, "medication", doctorMedicationReviewKey(item))).length;
+}
+
+function canFinishDoctorReview(conclusion) {
+  const { diagnoses = [], medications = [], questions = [] } = conclusion.parsed;
+  return Boolean(conclusion.text?.trim()) && conclusion.reviewStatus !== "confirmed" &&
+    diagnoses.length + medications.length + questions.length > 0 && doctorReviewPendingCount(conclusion) === 0;
 }
 
 function confirmDoctorReviewItem(type, key) {
   const conclusion = currentDoctorConclusion();
   const parsed = conclusion.parsed || { diagnoses: [], medications: [] };
-  const diagnosisKeys = new Set(conclusion.confirmedDiagnosisKeys || []);
-  const medicationKeys = new Set(conclusion.confirmedMedicationKeys || []);
-
-  if (type === "diagnosis") diagnosisKeys.add(key);
-  if (type === "medication") {
-    medicationKeys.add(key);
-    const medication = (parsed.medications || []).find((item) => doctorMedicationReviewKey(item) === key);
-    if (medication) {
-      syncDoctorMedicationsToProfile({ medications: [medication] }, {
-        doctorConclusionId: conclusion.id,
-        recognitionStatus: "confirmed",
-        needsConfirmation: false
-      });
-    }
-  }
-
-  const allDiagnosesAccepted = (parsed.diagnoses || []).every((item) => diagnosisKeys.has(doctorDiagnosisKey(item)));
-  const allMedicationsAccepted = (parsed.medications || []).every((item) => medicationKeys.has(doctorMedicationReviewKey(item)));
-  const allAccepted = allDiagnosesAccepted && allMedicationsAccepted && ((parsed.diagnoses || []).length + (parsed.medications || []).length > 0);
-
-  if (allAccepted) {
-    syncDoctorMedicationsToProfile(parsed, {
-      doctorConclusionId: conclusion.id,
-      recognitionStatus: "confirmed",
-      needsConfirmation: false
-    });
-  }
-
-  saveDoctorConclusion(conclusion.text || doctorText.value, parsed, {
-    reviewStatus: allAccepted ? "confirmed" : "pending",
-    correctionOpen: false,
-    confirmedDiagnosisKeys: [...diagnosisKeys],
-    confirmedMedicationKeys: [...medicationKeys]
+  if (conclusion.reviewStatus === "confirmed") return;
+  const diagnosis = type === "diagnosis";
+  const items = (diagnosis ? parsed.diagnoses : parsed.medications) || [];
+  if (!items.some(item => (diagnosis ? doctorDiagnosisKey : doctorMedicationReviewKey)(item) === key)) return;
+  const keys = [...new Set([...doctorReviewKeys(conclusion, type), key])];
+  saveDoctorConclusion(conclusion.text, parsed, {
+    reviewStatus: "pending",
+    [diagnosis ? "confirmedDiagnosisKeys" : "confirmedMedicationKeys"]: keys
   });
-  doctorStatus.className = "file-status";
-  doctorStatus.textContent = allAccepted
-    ? "Все пункты подтверждены. Лекарства добавлены в профиль."
-    : "Пункт подтверждён.";
+  doctorReviewStatus.textContent = "";
   renderDoctorConclusion();
-  renderHealthBlocks();
+  focusDoctorReviewItem(type, key, "edit");
 }
 
 function removeDoctorReviewItem(type, key) {
   const conclusion = currentDoctorConclusion();
   const parsed = conclusion.parsed || { diagnoses: [], medications: [] };
   const nextParsed = {
+    ...parsed,
     diagnoses: type === "diagnosis"
       ? (parsed.diagnoses || []).filter((item) => doctorDiagnosisKey(item) !== key)
       : parsed.diagnoses || [],
@@ -3467,19 +3507,15 @@ function removeDoctorReviewItem(type, key) {
       ? (parsed.medications || []).filter((item) => doctorMedicationReviewKey(item) !== key)
       : parsed.medications || []
   };
-  const confirmedDiagnosisKeys = (conclusion.confirmedDiagnosisKeys || []).filter((item) => item !== key);
-  const confirmedMedicationKeys = (conclusion.confirmedMedicationKeys || []).filter((item) => item !== key);
+  const confirmedDiagnosisKeys = doctorReviewKeys(conclusion, "diagnosis").filter((item) => type !== "diagnosis" || item !== key);
+  const confirmedMedicationKeys = doctorReviewKeys(conclusion, "medication").filter((item) => type !== "medication" || item !== key);
   saveDoctorConclusion(conclusion.text || doctorText.value, nextParsed, {
     reviewStatus: "pending",
-    correctionOpen: false,
     confirmedDiagnosisKeys,
     confirmedMedicationKeys
   });
-  reconcileDraftDoctorMedications(nextParsed, { doctorConclusionId: conclusion.id });
-  doctorStatus.className = "file-status";
-  doctorStatus.textContent = type === "diagnosis" ? "Диагноз удалён из распознавания." : "Назначение удалено из распознавания.";
+  doctorReviewStatus.textContent = type === "diagnosis" ? "Диагноз исключён из черновика." : "Назначение исключено из черновика.";
   renderDoctorConclusion();
-  renderHealthBlocks();
 }
 
 function doctorIcon(name, className = "button-icon") {
@@ -3542,9 +3578,9 @@ function updateDoctorSectionMeta(parsed, signals) {
   const highCount = signals.filter((signal) => signal.severity === "high").length;
   const parts = [
     String(diagnoses.length) + " " + plural(diagnoses.length, "диагноз", "диагноза", "диагнозов"),
-    String(medications.length) + " " + plural(medications.length, "назначение", "назначения", "назначений"),
-    String(signals.length) + " " + plural(signals.length, "находка", "находки", "находок")
+    String(medications.length) + " " + plural(medications.length, "назначение", "назначения", "назначений")
   ];
+  if (signals.length) parts.push(String(signals.length) + " " + plural(signals.length, "находка", "находки", "находок"));
   if (highCount) parts.push("высокий приоритет: " + highCount);
   doctorSectionMeta.textContent = parts.join(" · ");
 }

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Разборчиво</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20260923-1" />
-    <link rel="stylesheet" href="./styles.css?v=20261223-5" />
+    <link rel="stylesheet" href="./styles.css?v=20261223-6" />
   </head>
   <body>
     <main class="app-shell">
@@ -146,22 +146,30 @@
                 <span class="counter" id="doctorCounter">0 пунктов</span>
               </div>
               <div id="doctorSummary" class="summary empty">Загрузите заключение после приема, чтобы перенести диагнозы и назначения в проверяемый список.</div>
-              <div id="doctorReviewActions" class="button-row" hidden>
-                <button id="addDoctorMedications" class="primary-button" type="button">Подтвердить всё</button>
-                <button id="editDoctorConclusion" class="secondary-button" type="button">Исправить список</button>
-                <button id="deleteDoctorConclusion" class="secondary-button" type="button">Удалить заключение</button>
-              </div>
               <div id="doctorParsed" class="doctor-parsed"></div>
-              <div id="doctorCorrectionPanel" class="doctor-correction" hidden>
-                <label for="doctorDiagnosisEdit">Диагнозы</label>
-                <textarea id="doctorDiagnosisEdit" class="compact-textarea" spellcheck="false"></textarea>
-                <label for="doctorMedicationEdit">Лекарства и рекомендации по приёму</label>
-                <textarea id="doctorMedicationEdit" class="compact-textarea" spellcheck="false"></textarea>
-                <div class="button-row">
-                  <button id="applyDoctorCorrections" class="primary-button" type="button">Сохранить исправления</button>
-                </div>
+              <div id="doctorReviewPreview" class="doctor-review-preview" hidden></div>
+              <div id="doctorReviewActions" class="button-row" hidden>
+                <button id="addDoctorMedications" class="primary-button" type="button">Завершить проверку</button>
               </div>
+              <p id="doctorReviewStatus" class="file-status" role="status"></p>
               <div id="doctorSignals" class="results"></div>
+              <button id="deleteDoctorConclusion" class="secondary-button" type="button" hidden>Удалить заключение</button>
+              <dialog id="doctorItemEditor" aria-labelledby="doctorItemEditorTitle">
+                <form id="doctorItemForm">
+                  <h3 id="doctorItemEditorTitle"></h3>
+                  <label for="doctorItemName" id="doctorItemNameLabel">Название</label>
+                  <input id="doctorItemName" type="text" required />
+                  <div id="doctorItemDoseField" hidden>
+                    <label for="doctorItemDose">Доза и режим</label>
+                    <input id="doctorItemDose" type="text" />
+                  </div>
+                  <p id="doctorItemSource" class="review-detail doctor-source-line" hidden></p>
+                  <div class="button-row">
+                    <button class="primary-button" type="submit">Сохранить в черновик</button>
+                    <button id="cancelDoctorItem" class="secondary-button" type="button">Отмена</button>
+                  </div>
+                </form>
+              </dialog>
 
               <details id="doctorInputDrawer" class="editor-drawer">
                 <summary>Добавить заключение</summary>
@@ -530,10 +538,10 @@ eGFR 82 мл/мин/1.73м2
     <script src="./supabase-config.js?v=20260923-1"></script>
     <script src="./data/pgx-rules.js?v=20260923-1"></script>
     <script src="./data/lab-analytes.js?v=20261223-4"></script>
-    <script src="./data/medication-knowledge.js?v=20260923-1"></script>
+    <script src="./data/medication-knowledge.js?v=20261223-6"></script>
     <script src="./data/evidence-flags.js?v=20260923-1"></script>
     <script src="./data.js?v=20260923-1"></script>
-    <script src="./app.js?v=20261223-5"></script>
+    <script src="./app.js?v=20261223-6"></script>
     <script src="./js/pgx-extensions.js?v=20260923-1"></script>
   </body>
 </html>

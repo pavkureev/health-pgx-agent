@@ -84,6 +84,12 @@ window.PGX_MEDICATION_KNOWLEDGE = [
       group: "prokinetic"
     },
     {
+      substance: "sodium-alginate",
+      label: "Алгинат натрия",
+      aliases: ["алгинат натрия", "альгинат натрия", "sodium alginate"],
+      group: "mucosal_protective"
+    },
+    {
       substance: "famotidine",
       label: "Фамотидин",
       aliases: ["фамотидин", "famotidine", "квамател", "ульфамид"],

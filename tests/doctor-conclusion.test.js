@@ -44,6 +44,11 @@ function el(id) {
       querySelector(selector) {
         return el(`${id} ${selector}`);
       },
+      focus() {},
+      setAttribute() {},
+      removeAttribute() {},
+      showModal() { this.open = true; },
+      close() { this.open = false; },
       getContext() {
         return context2d;
       }
@@ -89,6 +94,21 @@ assert.ok(parsed.medications.some((item) => item.name === "Розувастат�
 assert.ok(parsed.medications.some((item) => item.name === "Клопидогрел"), "clopidogrel should be detected");
 assert.ok(parsed.medications.some((item) => item.name === "Омепразол"), "omeprazole should be detected");
 assert.ok(parsed.medications.every((item) => item.sourceLine.length < 120), "medication source line should stay compact");
+
+const reviewDemo = fs.readFileSync("tests/fixtures/doctor-review-demo.txt", "utf8");
+for (const text of [
+  reviewDemo,
+  reviewDemo.replace("повторном", "следующем"),
+  reviewDemo.replace("На повторном приёме: обсудить", "Обсудить")
+]) {
+  const demo = context.parseDoctorConclusion(text);
+  assert.strictEqual(demo.medications.map(item => item.substance).join("|"), "pantoprazole|sodium-alginate");
+  assert.match(demo.medications[0].dose, /^20\s*мг, 1 раз в день\.?$/);
+  assert.strictEqual(demo.medications[0].sourceLine, "Пантопразол 20 мг, 1 раз в день.");
+  assert.match(demo.medications[1].dose, /^после еды/);
+  assert.strictEqual(demo.questions.length, 1);
+  assert.match(demo.questions[0], /нужен ли фамотидин/);
+}
 
 const noisyConclusion = `
 Анамнез: ранее принимал омепразол и ибупрофен, сейчас отменены.
@@ -401,15 +421,9 @@ context.saveCurrentMedications([
 ]);
 context.document.querySelector("#doctorText").value = gastroenterologistProtocol;
 context.document.querySelector("#parseDoctorText").onclick();
-const reconciledDoctorMedications = context.currentMedications();
-assert.ok(
-  !reconciledDoctorMedications.some((item) => item.name === "Омез"),
-  "stale doctor medication from anamnesis should be removed after re-parsing"
-);
-assert.ok(
-  reconciledDoctorMedications.find((item) => item.name === "Ганатон").dose.includes("50мг 1 таб х 3 р/д"),
-  "stale doctor medication should be updated with the latest regimen"
-);
+const storedBeforeReview = context.currentMedications();
+assert.ok(storedBeforeReview.some((item) => item.name === "Омез"), "re-parsing must not delete existing medications");
+assert.strictEqual(storedBeforeReview.find((item) => item.name === "Ганатон").dose, undefined, "re-parsing must not change existing doses");
 context.saveCurrentMedications([]);
 
 context.document.querySelector("#patientData").value = `
@@ -428,8 +442,14 @@ context.document.querySelector("#doctorText").value = conclusion;
 context.document.querySelector("#parseDoctorText").onclick();
 assert.strictEqual(context.currentMedications().length, 0, "parsing should wait for user confirmation before syncing medications");
 assert.match(context.document.querySelector("#doctorSummary").innerHTML, /Ожидает подтверждения/, "doctor summary should mark unconfirmed recognition as pending");
-assert.match(context.document.querySelector("#doctorSignals").innerHTML, /Что понадобится для полной картины/, "unconfirmed conclusion should preview missing context");
+assert.match(context.document.querySelector("#doctorReviewPreview").innerHTML, /Ждут проверки/);
 
+context.document.querySelector("#addDoctorMedications").onclick();
+assert.strictEqual(context.currentMedications().length, 0, "unfinished review must not sync medications");
+for (const item of parsed.diagnoses) context.confirmDoctorReviewItem("diagnosis", context.doctorDiagnosisKey(item));
+for (const item of parsed.medications) context.confirmDoctorReviewItem("medication", context.doctorMedicationReviewKey(item));
+assert.strictEqual(context.currentMedications().length, 0, "row confirmations must not sync medications");
+assert.strictEqual(context.currentDoctorConclusion().reviewStatus, "pending", "all rows confirmed is still a draft");
 context.document.querySelector("#addDoctorMedications").onclick();
 const syncedMedications = context.currentMedications();
 assert.ok(syncedMedications.some((item) => item.name === "Розувастатин"), "doctor medications should sync to medication profile");
@@ -445,34 +465,34 @@ context.document.querySelector("#parseDoctorText").onclick();
 const dedupedMedications = context.currentMedications();
 assert.strictEqual(dedupedMedications.length, syncedMedications.length, "re-parsing should not duplicate synced medications");
 
-const scopedConclusionId = syncedMedications[0].doctorConclusionId;
-context.saveCurrentMedications([
-  ...syncedMedications,
-  {
-    id: "previous-conclusion-med",
-    name: "Фамотидин",
-    substance: "famotidine",
-    substanceLabel: "Фамотидин",
-    sourceName: "doctor conclusion",
-    doctorConclusionId: "doctor-previous",
-    needsConfirmation: false,
-    recognitionStatus: "confirmed"
-  }
-]);
-context.reconcileDraftDoctorMedications({ medications: [] }, { doctorConclusionId: scopedConclusionId });
-assert.ok(
-  context.currentMedications().some((item) => item.id === "previous-conclusion-med"),
-  "reconciliation should not delete medications from a different doctor conclusion"
-);
-context.saveCurrentMedications(syncedMedications);
-
-context.document.querySelector("#editDoctorConclusion").onclick();
-context.document.querySelector("#doctorDiagnosisEdit").value = "ГЭРБ\nHP положительный";
-context.document.querySelector("#doctorMedicationEdit").value = "Рабепразол 20мг 2 раза в день\nДе-нол 120мг 2 раза в день";
-context.document.querySelector("#applyDoctorCorrections").onclick();
-const corrected = context.currentDoctorConclusion().parsed;
-assert.ok(corrected.diagnoses.some((item) => item.key === "gerd"), "manual diagnosis corrections should be parsed");
-assert.strictEqual(corrected.medications.map((item) => item.name).join("|"), "Рабепразол|Де-нол");
+context.document.querySelector("#doctorText").value = reviewDemo;
+context.document.querySelector("#parseDoctorText").onclick();
+const draft = context.currentDoctorConclusion().parsed;
+const pantoprazole = draft.medications[0];
+const pantoprazoleKey = context.doctorMedicationReviewKey(pantoprazole);
+pantoprazole.dose = "40 мг, 1 раз в день";
+context.confirmDoctorReviewItem("medication", pantoprazoleKey);
+context.openDoctorItemEditor("medication", pantoprazoleKey);
+assert.match(context.document.querySelector("#doctorItemSource").textContent, /20 мг/);
+context.document.querySelector("#doctorItemDose").value = "20 мг, 1 раз в день";
+context.saveDoctorItemEdit();
+assert.strictEqual(context.isDoctorReviewItemAccepted(context.currentDoctorConclusion(), "medication", pantoprazoleKey), false);
+assert.strictEqual(context.currentDoctorConclusion().parsed.medications[0].sourceLine, pantoprazole.sourceLine);
+assert.strictEqual(context.currentDoctorConclusion().parsed.medications[0].dose, "20 мг, 1 раз в день");
+context.setDoctorQuestionDecision(0, "skipped");
+assert.match(context.document.querySelector("#doctorParsed").innerHTML, /Отменить пропуск/);
+context.setDoctorQuestionDecision(0, "");
+context.setDoctorQuestionDecision(0, "added");
+for (const item of draft.diagnoses) context.confirmDoctorReviewItem("diagnosis", context.doctorDiagnosisKey(item));
+for (const item of draft.medications) context.confirmDoctorReviewItem("medication", context.doctorMedicationReviewKey(item));
+assert.strictEqual(context.currentMedications().length, syncedMedications.length);
+assert.match(context.document.querySelector("#doctorReviewPreview").innerHTML, /20 мг.*В список вопросов врачу/s);
+context.document.querySelector("#addDoctorMedications").onclick();
+assert.strictEqual(context.currentMedications().length, syncedMedications.length + 2);
+assert.ok(context.currentMedications().some(item => item.substance === "pantoprazole" && item.dose.startsWith("20 мг")));
+assert.ok(context.currentMedications().some(item => item.substance === "sodium-alginate" && item.dose.startsWith("после еды")));
+assert.ok(!context.currentMedications().some(item => item.substance === "famotidine"));
+assert.match(context.document.querySelector("#doctorParsed").innerHTML, /Уточнить у врача.*фамотидин/s);
 
 context.document.querySelector("#deleteDoctorConclusion").onclick();
 assert.strictEqual(context.currentDoctorConclusion().text, "", "doctor conclusion should be deleted");
